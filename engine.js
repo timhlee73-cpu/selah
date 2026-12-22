@@ -15,7 +15,9 @@ const Engine = (() => {
     }
   }
   class Listener {
-    constructor(rate) {
+    setSpeed(v) { if (v !== this.speed) { this.speed = v; this.hop = Math.round(HOP / v); this.reset(); } }
+    // speed: how many seconds of song go by per second of sound (2 = video at double speed)
+    constructor(rate, speed = 1, len = N) { this.speed = speed; this.hop = Math.round(HOP / speed); this.len = len; this.w = win; if (len < N) { this.w = new Float32Array(N); for (let i = 0; i < len; i++) this.w[i + (N - len) / 2] = .5 - .5 * Math.cos(2 * Math.PI * i / len); }
       this.d = Math.max(1, Math.round(rate / 11025)); this.sr = rate / this.d; this.rate = rate;
       const T = this.T = 16 * this.d + 1, f = .45 / this.d; this.h = new Float32Array(T); let sum = 0;
       for (let i = 0; i < T; i++) { const x = i - (T - 1) / 2; const v = (x ? Math.sin(2 * Math.PI * f * x) / (Math.PI * x) : 2 * f) * (.54 - .46 * Math.cos(2 * Math.PI * i / (T - 1))); this.h[i] = v; sum += v; }
@@ -30,14 +32,14 @@ const Engine = (() => {
       for (; i + T <= y.length; i += this.d) {
         let s = 0; for (let k = 0; k < T; k++) s += y[i + k] * this.h[k];
         this.buf[this.fill++] = s;
-        if (this.fill === N) { this.frame(tEnd - (y.length - i - T) / this.rate - N / 2 / this.sr); this.buf.copyWithin(0, HOP); this.fill = N - HOP; }
+        if (this.fill === N) { this.frame(tEnd - ((y.length - i - T) / this.rate + N / 2 / this.sr) * this.speed); this.buf.copyWithin(0, this.hop); this.fill = N - this.hop; }
       }
       this.ph = i - x.length; this.tail = y.slice(y.length - (T - 1));
       if (this.ph < 0) this.ph = 0;
     }
     frame(t) {
       let rms = 0;
-      for (let i = 0; i < N; i++) { const v = this.buf[i]; rms += v * v; re[rev[i]] = v * win[i]; im[i] = 0; }
+      for (let i = 0; i < N; i++) { const v = this.buf[i]; rms += v * v; re[rev[i]] = v * this.w[i]; im[i] = 0; }
       rms = Math.sqrt(rms / N); fft();
       const bin = this.sr / N, hi = Math.min(N / 2 - 2, Math.floor(1900 / bin)), lo = Math.ceil(38 / bin);
       for (let k = lo - 1; k <= hi + 1; k++) mag[k] = Math.hypot(re[k], im[k]);

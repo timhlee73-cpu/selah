@@ -2,11 +2,11 @@
 const $ = s => document.querySelector(s), app = $('#app'), dock = $('#dock');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
-const I = { back: 'M15 5l-7 7 7 7', more: 'M5 12h.01M12 12h.01M19 12h.01', plus: 'M12 5v14M5 12h14', up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6', x: 'M6 6l12 12M18 6L6 18', next: 'M9 5l7 7-7 7' };
+const I = { back: 'M15 5l-7 7 7 7', more: 'M5 12h.01M12 12h.01M19 12h.01', plus: 'M12 5v14M5 12h14', up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6', x: 'M6 6l12 12M18 6L6 18', next: 'M9 5l7 7-7 7', sun: 'M12 8a4 4 0 100 8 4 4 0 000-8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4', moon: 'M20 14.5A8.5 8.5 0 119.5 4a7 7 0 0010.5 10.5z', film: 'M4 6h16a1 1 0 011 1v10a1 1 0 01-1 1H4a1 1 0 01-1-1V7a1 1 0 011-1zM10 9.5v5l4.5-2.5z' };
 const ic = n => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${I[n]}"/></svg>`;
 
 // ---------- storage: everything stays on this device
-const DB = { songs: {}, sets: {}, prefs: { fs: 20, mode: 'chords', simple: false, cols: 1, theme: 'dark', video: true, follow: true, tab: 'songs' } };
+const DB = { songs: {}, sets: {}, prefs: { fs: 20, mode: 'chords', simple: false, cols: 1, theme: 'dark', video: true, follow: true, tab: 'songs', fast: true, awake: true } };
 let idb = null;
 const store = m => idb.transaction('kv', m).objectStore('kv');
 function put(k, v) { if (!idb) return; const r = v === undefined ? store('readwrite').delete(k) : store('readwrite').put(v, k); r.onerror = () => toast('Could not save. Storage on this phone may be full.'); }
@@ -21,12 +21,40 @@ async function load() {
 const P = DB.prefs;
 
 let tT; function toast(m, act, fn) { const t = $('#toast'); t.innerHTML = `<span>${esc(m)}</span>` + (act ? `<button>${esc(act)}</button>` : ''); t.classList.add('on'); if (act) t.querySelector('button').onclick = () => { t.classList.remove('on'); fn(); }; clearTimeout(tT); tT = setTimeout(() => t.classList.remove('on'), act ? 7000 : 4200); }
-let onClose = null, lastFocus = null;
-function sheet(title, html, bind) { $('#toast').classList.remove('on'); lastFocus = document.activeElement; const s = $('#sheet'); s.innerHTML = `<div role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="hd"><h2>${esc(title)}</h2><button data-x aria-label="Close">${ic('x')}</button></div>${html}</div>`; s.hidden = false; s.querySelector('[data-x]').onclick = shut; bind?.(s.firstChild); }
-function shut() { $('#sheet').hidden = true; $('#sheet').innerHTML = ''; const f = onClose; onClose = null; f?.(); lastFocus?.isConnected && lastFocus.focus(); }
+let onClose = null, lastFocus = null, sheetY = 0, sheetRun = null;
+const calm = () => matchMedia('(prefers-reduced-motion:reduce)').matches;
+// critically damped spring: starts from wherever things are, keeps the finger's speed
+function spring(from, to, v, step, done) {
+  if (calm()) { step(to); done?.(); return { stop() { } }; }
+  const w = 2 * Math.PI / .36, d = from - to, t0 = performance.now(); let on = true;
+  const f = n => { if (!on) return; const t = Math.max(0, n - t0) / 1000, x = to + (d + (v + w * d) * t) * Math.exp(-w * t); if (t > .1 && Math.abs(x - to) < .5) { step(to); on = false; done?.(); return; } step(x); requestAnimationFrame(f); };
+  requestAnimationFrame(f); return { stop() { on = false; } };
+}
+const paintSheet = (box, y) => { const h = box.firstChild.offsetHeight || 1; box.firstChild.style.transform = y ? `translateY(${y}px)` : ''; box.style.setProperty('--scrim', Math.max(0, 1 - Math.max(0, y) / h)); };
+function sheet(title, html, bind) {
+  $('#toast').classList.remove('on'); const s = $('#sheet'), was = !s.hidden; if (!was) lastFocus = document.activeElement;
+  s.innerHTML = `<div role="dialog" aria-modal="true" aria-label="${esc(title)}"><div class="hd"><i></i><h2>${esc(title)}</h2><button data-x class="rnd" aria-label="Close">${ic('x')}</button></div><div class="bd">${html}</div></div>`; s.hidden = false; s.querySelector('[data-x]').onclick = () => shut();
+  const box = s.firstChild; sheetRun?.stop();
+  const set = y => { sheetY = y; paintSheet(s, y); };
+  if (was) set(0); else { set(box.offsetHeight); sheetRun = spring(box.offsetHeight, 0, 0, set); }
+  const hd = s.querySelector('.hd'); let grab = null;
+  hd.onpointerdown = e => { if (e.target.closest('button')) return; sheetRun?.stop(); hd.setPointerCapture(e.pointerId); grab = { y: e.clientY - sheetY, h: [[e.timeStamp, e.clientY]] }; };
+  hd.onpointermove = e => { if (!grab) return; let y = e.clientY - grab.y; if (y < 0) y = y * 60 / (60 - y); grab.h.push([e.timeStamp, e.clientY]); if (grab.h.length > 6) grab.h.shift(); set(y); };
+  hd.onpointerup = hd.onpointercancel = () => { if (!grab) return; const [a, b] = [grab.h[0], grab.h[grab.h.length - 1]], v = b[0] > a[0] ? (b[1] - a[1]) / (b[0] - a[0]) * 1000 : 0; grab = null; if (sheetY + v * .25 > box.offsetHeight / 2) shut(v); else sheetRun = spring(sheetY, 0, v, set); };
+  bind?.(box);
+}
+function shut(v = 0) {
+  const s = $('#sheet'); if (s.hidden) return; sheetRun?.stop();
+  // the panel leaves on its own layer, so nothing waits for it
+  const g = document.createElement('div'); g.className = 'sheet leaving'; g.setAttribute('aria-hidden', 'true'); g.inert = true; g.append(s.firstChild); s.hidden = true; s.innerHTML = '';
+  g.querySelectorAll('[id]').forEach(e => e.removeAttribute('id')); document.body.append(g); const h = g.firstChild.offsetHeight; paintSheet(g, sheetY); spring(sheetY, h + 20, v, y => paintSheet(g, y), () => g.remove()); sheetY = 0;
+  const f = onClose; onClose = null; f?.(); lastFocus?.isConnected && lastFocus.focus({ preventScroll: true });
+}
 $('#sheet').onclick = e => { if (e.target.id === 'sheet' && !e.target.querySelector('textarea')) shut(); };
 addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheet').hidden) shut(); });
-const theme = () => { document.documentElement.dataset.theme = P.theme; $('meta[name=theme-color]').content = P.theme === 'dark' ? '#101113' : '#ffffff'; };
+const theme = () => { document.documentElement.dataset.theme = P.theme; $('meta[name=theme-color]').content = P.theme === 'dark' ? '#000000' : '#ffffff'; };
+const flip = () => { P.theme = P.theme === 'dark' ? 'light' : 'dark'; savePrefs(); theme(); draw(); };
+const themeBtn = c => `<button class="rnd ${c || ''}" data-a="theme" aria-label="${P.theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}">${ic(P.theme === 'dark' ? 'sun' : 'moon')}</button>`;
 
 // ---------- where we are
 let V = { v: 'home' }; // {v:'song',id,set?,i?} | {v:'set',id}
@@ -36,23 +64,26 @@ const item = () => V.set ? DB.sets[V.set]?.items[V.i] : null;
 const shift = () => (item() || song()).shift || 0;
 const keyNow = (s = song(), sh = shift()) => Music.keyAt(s.key || 'C', sh);
 function go(v, replace) { if (cap) stopListen(false); if (tapping) tapping = null; editing = false; if (V.id !== v.id || v.v !== 'song') shutVideo(); V = v; if (replace) history.replaceState(v, ''); else history.pushState(v, ''); draw(); }
-addEventListener('popstate', e => { if (cap) stopListen(false); tapping = null; editing = false; if (!$('#sheet').hidden) shut(); shutVideo(); V = e.state || { v: 'home' }; draw(); });
+addEventListener('popstate', e => { if (cap) stopListen(false); tapping = null; editing = false; if (!$('#sheet').hidden) { onClose = null; shut(); } shutVideo(); V = e.state || { v: 'home' }; draw(); });
 const back = () => history.length > 1 && V.v !== 'home' ? history.back() : go({ v: 'home' }, true);
 
 function draw() {
   if (V.v === 'song' && !song() || V.v === 'set' && !DB.sets[V.id]) V = { v: 'home' };
-  dock.hidden = V.v !== 'song' || !song().vid;
+  if (V.v !== 'song') dock.hidden = true;
   ({ home: drawHome, set: drawSet, song: drawSong })[V.v]();
+  if (V.v !== 'song') under();
   wake();
 }
 const thumb = s => s.vid ? `<img alt="" loading="lazy" src="https://i.ytimg.com/vi/${esc(s.vid)}/mqdefault.jpg" onerror="this.outerHTML='<span class=ph></span>'">` : '<span class="ph"></span>';
 const songRow = (s, sh, extra = '') => `<button class="go" data-go="${esc(s.id)}">${thumb(s)}<span><b>${esc(s.title)}</b><small>${esc(s.artist || '')}</small></span></button>${extra || (s.key ? `<span class="k">${esc(Music.keyAt(s.key, sh))}</span>` : '')}`;
 
+// content scrolls beneath the translucent header, so give it that much room
+const under = () => { const h = app.querySelector('header'), m = app.querySelector('main'); if (h && m) { m.style.paddingTop = h.offsetHeight + 14 + 'px'; m.style.scrollPaddingTop = h.offsetHeight + 'px'; } app.querySelectorAll('[data-a=theme]').forEach(b => b.onclick = flip); };
+addEventListener('resize', under);
 let query = '';
 function drawHome() {
   const S = Object.values(DB.songs).sort((a, b) => a.title.localeCompare(b.title)), T = Object.values(DB.sets).sort((a, b) => b.at - a.at), songs = P.tab === 'songs';
-  app.innerHTML = `<header><h1 class="big">Selah</h1><button data-a="settings" aria-label="Settings and backup">${ic('more')}</button><button class="fill" data-a="add">${songs ? 'Add song' : 'New set'}</button></header>
-  <div class="tabs"><div class="seg"><button data-tab="songs" aria-pressed="${songs}">Songs</button><button data-tab="sets" aria-pressed="${!songs}">Set lists</button></div></div><main></main>`;
+  app.innerHTML = `<header><h1 class="big">Selah</h1>${themeBtn()}<button class="rnd" data-a="settings" aria-label="Settings and backup">${ic('more')}</button><button class="fill" data-a="add">${songs ? 'Add song' : 'New set'}</button><div class="tabs"><div class="seg"><button data-tab="songs" aria-pressed="${songs}">Songs</button><button data-tab="sets" aria-pressed="${!songs}">Set lists</button></div></div></header><main></main>`;
   const m = app.querySelector('main');
   if (songs && !S.length) m.innerHTML = `<div class="empty"><div class="demo nochord0">${lineHtml({ x: 'Every song in one place', c: [[0, 'G'], [6, 'D/F#'], [14, 'Em'], [18, 'C']] }, 0, 'G')}</div><h2>Add your first worship song</h2><p>Paste a YouTube link. Selah finds the lyrics, then listens to the video to work out the chords.</p><button class="fill" data-a="add">Add song</button></div>`;
   else if (songs) {
@@ -63,7 +94,7 @@ function drawHome() {
   else { m.innerHTML = `<ul class="list">${T.map(t => `<li><button class="go" data-set="${esc(t.id)}"><span><b>${esc(t.name)}</b><small>${t.items.length} ${t.items.length === 1 ? 'song' : 'songs'}</small></span></button></li>`).join('')}</ul>`; m.querySelectorAll('[data-set]').forEach(b => b.onclick = () => go({ v: 'set', id: b.dataset.set })); }
   app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { P.tab = b.dataset.tab; savePrefs(); drawHome(); });
   app.querySelectorAll('[data-a=add]').forEach(b => b.onclick = songs ? addSheet : newSet);
-  app.querySelector('[data-a=settings]').onclick = settings;
+  app.querySelector('[data-a=settings]').onclick = settings; under();
 }
 
 function newSet(ids = []) {
@@ -74,7 +105,7 @@ function newSet(ids = []) {
 }
 function drawSet() {
   const t = DB.sets[V.id]; t.items = t.items.filter(i => DB.songs[i.id]);
-  app.innerHTML = `<header><button data-a="back" aria-label="Back">${ic('back')}</button><h1>${esc(t.name)}</h1><button data-a="more" aria-label="Set options">${ic('more')}</button><button class="fill" data-a="add">Add songs</button></header><main>${t.items.length ? `<ul class="list" style="grid-template-columns:minmax(0,720px)">${t.items.map((it, i) => `<li>${songRow(DB.songs[it.id], it.shift, `<span class="k">${DB.songs[it.id].key ? esc(Music.keyAt(DB.songs[it.id].key, it.shift)) : ''}</span><button data-up="${i}" aria-label="Move up" ${i ? '' : 'disabled'}>${ic('up')}</button><button data-dn="${i}" aria-label="Move down" ${i < t.items.length - 1 ? '' : 'disabled'}>${ic('down')}</button><button data-rm="${i}" aria-label="Remove from set">${ic('x')}</button>`)}</li>`).join('')}</ul>` : `<div class="empty"><h2>No songs in this set yet</h2><p>Songs keep their own key inside each set, so changing one here leaves your library alone.</p><button class="fill" data-a="add">Add songs</button></div>`}</main>`;
+  app.innerHTML = `<header><button class="rnd" data-a="back" aria-label="Back">${ic('back')}</button><h1>${esc(t.name)}</h1><button class="rnd" data-a="more" aria-label="Set options">${ic('more')}</button><button class="fill" data-a="add">Add songs</button></header><main>${t.items.length ? `<ul class="list" style="grid-template-columns:minmax(0,720px)">${t.items.map((it, i) => `<li>${songRow(DB.songs[it.id], it.shift, `<span class="k">${DB.songs[it.id].key ? esc(Music.keyAt(DB.songs[it.id].key, it.shift)) : ''}</span><button data-up="${i}" aria-label="Move up" ${i ? '' : 'disabled'}>${ic('up')}</button><button data-dn="${i}" aria-label="Move down" ${i < t.items.length - 1 ? '' : 'disabled'}>${ic('down')}</button><button data-rm="${i}" aria-label="Remove from set">${ic('x')}</button>`)}</li>`).join('')}</ul>` : `<div class="empty"><h2>No songs in this set yet</h2><p>Songs keep their own key inside each set, so changing one here leaves your library alone.</p><button class="fill" data-a="add">Add songs</button></div>`}</main>`;
   const on = (s, f) => app.querySelectorAll(s).forEach((b, i) => b.onclick = () => f(b, i)), ok = () => { saveSet(t); drawSet(); };
   on('[data-a=back]', back); on('[data-a=add]', () => pickSongs(t)); on('[data-go]', (b, i) => go({ v: 'song', id: b.dataset.go, set: t.id, i }));
   const sw = (a, b) => { [t.items[a], t.items[b]] = [t.items[b], t.items[a]]; ok(); };
@@ -141,7 +172,7 @@ function addSheet() {
     b.querySelector('#pt').onclick = () => { const s = { id: uid(), vid: vidOf(u.value) || '', title: '', artist: '', key: '', shift: 0, lyr: [], det: [], off: 0, chart: [], at: Date.now() }; shut(); textSheet(s, true); };
   });
 }
-function useLyrics(s, r) { s.lyr = Music.timed(r); s.lid = r.id; s.title = r.trackName || r.name || s.title; s.artist = r.artistName || s.artist; s.off = 0; rebuild(s); }
+function useLyrics(s, r) { if (s.moved) { s.det = []; s.moved = false; } s.lyr = Music.timed(r); s.lid = r.id; s.ldur = r.duration || 0; s.title = r.trackName || r.name || s.title; s.artist = r.artistName || s.artist; s.off = 0; rebuild(s); }
 function rebuild(s) { s.chart = Music.build(s.lyr, s.det, s.off); s.hand = false; if (s.det.length) { s.key = Music.guessKey(s.det.map((d, i) => [d.n, (s.det[i + 1]?.t ?? d.t + 3) - d.t])); } saveSong(s); }
 const okRebuild = (s, f) => { if (!s.hand) return f(); sheet('Replace your edits?', `<p>You changed this chart by hand. Continuing rebuilds it and those edits are lost.</p><div class="row"><button class="fill" id="y">Rebuild chart</button><button class="soft" id="n">Keep my edits</button></div>`, b => { b.querySelector('#y').onclick = () => { shut(); f(); }; b.querySelector('#n').onclick = shut; }); };
 
@@ -156,6 +187,34 @@ function lyricsSheet(s) {
       } catch { st.textContent = 'Could not reach the lyrics library. Check your connection and search again.'; }
     };
     b.querySelector('#lg').onclick = run; b.querySelector('#lq').onkeydown = e => { if (e.key === 'Enter') run(); };
+  });
+}
+// move every saved time (words, chords, chart) by the same rule
+function retime(s, f) {
+  const o = s.off || 0, g = t => +Math.max(0, f(t)).toFixed(2);
+  s.lyr = s.lyr.map(l => l.t == null ? l : { ...l, t: g(l.t + o), ...(l.e != null && { e: g(l.e + o) }), ...(l.w && { w: l.w.map(w => [w[0], g(w[1] + o)]) }) }); s.off = 0;
+  s.det = s.det.map(d => ({ ...d, t: g(d.t) })); s.chart.forEach(l => { if (l.t != null) l.t = g(l.t); });
+}
+function videoSheet() {
+  const s = song(); if (!s) return;
+  sheet(s.vid ? 'Change video' : 'Add a video', `<label for="nv">New YouTube link</label><input type="url" id="nv" inputmode="url" autocomplete="off" placeholder="https://youtu.be/…"><p id="ns">Set lists that use this song keep it either way.</p><div class="menu">${s.chart.length ? '<button data-w="keep">Change the video only<small>Keeps your lyrics, chords, edits and key</small></button>' : ''}<button data-w="new">Load new lyrics too<small>Finds lyrics for the new video. Chords are cleared, so detect them again.</small></button></div>`, b => {
+    const u = b.querySelector('#nv'), st = b.querySelector('#ns'), btn = [...b.querySelectorAll('[data-w]')]; u.focus();
+    btn.forEach(x => x.onclick = async () => {
+      const vid = vidOf(u.value); if (!vid) { st.textContent = 'That does not look like a YouTube video link. Copy it from the Share button and try again.'; return; }
+      if (vid === s.vid) { st.textContent = 'That is the video this song already uses.'; return; }
+      const fresh = x.dataset.w === 'new', was = structuredClone(s), sets = Object.values(DB.sets).map(t => [t, structuredClone(t.items)]); btn.forEach(y => y.disabled = true); st.textContent = 'Reading the video title…';
+      let title = '', ch = '', rec = null, msg = '';
+      try { const o = await get('https://noembed.com/embed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + vid)); title = o.title || ''; ch = o.author_name || ''; } catch { }
+      if (fresh) { if (b.isConnected) st.textContent = 'Looking for lyrics…'; try { rec = title ? (await findLyrics(title, ch, 0))[0] : null; } catch { } }
+      if (!b.isConnected || song() !== s) return; // closed while loading: change nothing
+      s.vid = vid; s.vt = title; s.ch = ch;
+      if (rec) {
+        s.det = []; s.key = ''; s.shift = 0; s.moved = false; useLyrics(s, rec);
+        sets.forEach(([t]) => { let hit = 0; t.items.forEach(i => { if (i.id === s.id) { i.shift = 0; hit = 1; } }); if (hit) saveSet(t); }); msg = 'New video and lyrics loaded.';
+      } else { if (s.chart.some(l => l.t != null)) s.moved = true; msg = fresh ? (s.chart.length ? 'Video changed. No lyrics found for it, so your chart was kept.' : 'Video changed. No lyrics found for it.') : 'Video changed. If lines light up early or late, use “Tap in the timing”.'; }
+      P.video = true; savePrefs(); saveSong(s); editing = false; shut(); draw();
+      toast(msg, 'Undo', () => { DB.songs[s.id] = was; saveSong(was); sets.forEach(([t, i]) => { t.items = i; saveSet(t); }); draw(); });
+    });
   });
 }
 function textSheet(s, isNew) {
@@ -196,26 +255,25 @@ const pickKey = k => setShift(Music.keyPc(k) - Music.keyPc(song().key));
 
 function drawSong(keep) {
   const s = song(), top = keep ? app.querySelector('main')?.scrollTop : 0, chords = s.chart.some(l => l.c?.length), t = V.set && DB.sets[V.set];
-  app.innerHTML = `<header><button data-a="back" aria-label="Back">${ic('back')}</button><h1>${esc(s.title)}</h1>${s.key ? `<button class="keybtn" data-a="key" aria-label="Change key, now ${esc(keyNow())}">${esc(keyNow())}</button>` : ''}<button data-a="sm" aria-label="Smaller text" style="font-size:15px;font-weight:700">A−</button><button data-a="lg" aria-label="Larger text" style="font-size:20px;font-weight:700">A+</button><button data-a="more" aria-label="Song options">${ic('more')}</button></header>
+  app.innerHTML = `<header><button class="rnd" data-a="back" aria-label="Back">${ic('back')}</button><h1>${esc(s.title)}</h1>${s.key ? `<button class="keybtn" data-a="key" aria-label="Change key, now ${esc(keyNow())}">${esc(keyNow())}</button>` : ''}${t ? `<button class="rnd wide" data-j="-1" aria-label="Previous song" ${V.i > 0 ? '' : 'disabled'}>${ic('back')}</button><button class="rnd wide" data-j="1" aria-label="Next song" ${t.items[V.i + 1] ? '' : 'disabled'}>${ic('next')}</button>` : ''}<span class="aa"><button data-a="sm" aria-label="Smaller text">A</button><button data-a="lg" aria-label="Larger text">A</button></span>${themeBtn('wide')}<button class="rnd" data-a="more" aria-label="Song options">${ic('more')}</button></header>
   <main>${editing ? `<div class="call"><b>Tap a word to change its chord</b><p>You are editing in ${esc(keyNow())}. Changes save as you go.</p><div class="row"><button class="fill" data-a="done">Done</button><button class="soft" data-a="text">Edit as text</button></div></div>` : `
-  ${s.key ? `<div class="keys">${keyBtns(s)}</div>` : ''}
-  ${s.chart.length ? `<div class="opts"><div class="seg"><button data-m="chords" aria-pressed="${P.mode !== 'lyrics'}">Chords</button><button data-m="lyrics" aria-pressed="${P.mode === 'lyrics'}">Lyrics only</button></div>${P.mode !== 'lyrics' && chords ? `<div class="seg"><button data-s="1" aria-pressed="${P.simple}">Simple</button><button data-s="" aria-pressed="${!P.simple}">Full</button></div>` : ''}</div>` : ''}
+  ${s.chart.length ? `<div class="opts"><div class="seg"><button data-m="chords" aria-pressed="${P.mode !== 'lyrics'}">Chords</button><button data-m="lyrics" aria-pressed="${P.mode === 'lyrics'}">Lyrics</button></div>${P.mode !== 'lyrics' && chords ? `<div class="seg"><button data-s="1" aria-pressed="${P.simple}">Simple</button><button data-s="" aria-pressed="${!P.simple}">Full</button></div>` : ''}${s.vid && !P.video && !cap ? `<button class="rnd" data-a="video" aria-label="Show video">${ic('film')}</button>` : ''}</div>` : ''}
   ${!s.chart.length ? `<div class="call"><b>No lyrics found for this video</b><p>Search by title and artist, or paste a chart.</p><div class="row"><button class="fill" data-a="lyrics">Search lyrics</button><button class="soft" data-a="text">Paste a chart</button></div></div>` : ''}
-  ${!chords && s.vid && P.mode !== 'lyrics' && !cap ? `<div class="call"><b>Chords not detected yet</b><p>Selah plays the song once and listens to work out the chords.</p><button class="fill" data-a="detect">Detect chords</button></div>` : ''}`}
+  ${!chords && s.vid && P.mode !== 'lyrics' && !cap ? `<div class="call"><b>Chords not detected yet</b><p>Selah listens to the video at double speed to work out the chords.</p><button class="fill" data-a="detect">Detect chords</button></div>` : ''}`}
   <div id="chart" class="${P.cols === 2 ? 'c2' : ''} ${P.mode === 'lyrics' && !editing ? 'nochord' : ''} ${editing ? 'editing' : ''}">${chartHtml(s)}</div>
-  ${s.artist ? `<p class="dim">${esc(s.artist)}</p>` : ''}</main>`;
+  ${s.artist ? `<p class="dim">${esc(s.artist)}</p>` : ''}${t && !editing ? `<div class="turn">${V.i > 0 ? `<button class="soft" data-j="-1">${ic('back')}<span>${esc(DB.songs[t.items[V.i - 1].id]?.title)}</span></button>` : '<i></i>'}${t.items[V.i + 1] ? `<button class="soft" data-j="1"><span>${esc(DB.songs[t.items[V.i + 1].id]?.title)}</span>${ic('next')}</button>` : ''}</div>` : ''}</main>`; under();
   document.documentElement.style.setProperty('--fs', P.fs + 'px');
   const m = app.querySelector('main'); if (keep) m.scrollTop = top;
   const on = (q, f) => app.querySelectorAll(q).forEach(b => b.onclick = () => f(b));
   const size = d => { P.fs = Math.min(72, Math.max(12, P.fs + d)); savePrefs(); document.documentElement.style.setProperty('--fs', P.fs + 'px'); toast('Text size ' + P.fs); };
   on('[data-a=back]', back); on('[data-a=sm]', () => size(-2)); on('[data-a=lg]', () => size(2)); on('[data-a=key]', keySheet); on('[data-a=more]', songMenu);
   on('[data-a=lyrics]', () => lyricsSheet(s)); on('[data-a=text]', () => textSheet(s)); on('[data-a=detect]', detectSheet); on('[data-a=done]', () => { editing = false; drawSong(true); });
-  on('[data-k]', b => { pickKey(b.dataset.k); drawSong(true); }); on('[data-m]', b => { P.mode = b.dataset.m; savePrefs(); drawSong(true); }); on('[data-s]', b => { P.simple = !!b.dataset.s; savePrefs(); drawSong(true); });
-  const kr = m.querySelector('.keys'), kb = kr?.querySelector('[aria-pressed=true]'); if (kb) kr.scrollLeft = kb.offsetLeft - kr.clientWidth / 2 + 20;
+  on('[data-j]', b => jump(+b.dataset.j)); on('[data-a=video]', () => { P.video = true; savePrefs(); drawSong(true); }); on('[data-m]', b => { P.mode = b.dataset.m; savePrefs(); drawSong(true); }); on('[data-s]', b => { P.simple = !!b.dataset.s; savePrefs(); drawSong(true); });
   m.querySelector('#chart').onclick = e => { const ln = e.target.closest('.ln'); if (!ln) return; const l = s.chart[+ln.dataset.i]; if (editing) { const w = e.target.closest('[data-p]'); if (w) chordSheet(l, +w.dataset.p); } else if (l.t != null && YTp && ytReady && P.video && !cap && !tapping) { YTp.seekTo(l.t, true); YTp.playVideo(); } };
   m.onwheel = m.ontouchmove = () => { userScroll = Date.now(); };
   nowLine = -1; drawBar(); if (s.vid && P.video) openVideo(s.vid);
 }
+const jump = d => { const t = DB.sets[V.set], i = V.i + d; if (t?.items[i]) go({ v: 'song', id: t.items[i].id, set: t.id, i }, true); };
 function chordSheet(l, p) {
   const s = song(), k = keyNow(), sh = shift(), mi = k.endsWith('m'), r = Music.keyPc(k), at = l.c.filter(c => c[0] === p || (p < l.x.length && c[0] > p && c[0] < (l.x.indexOf(' ', p) < 0 ? l.x.length : l.x.indexOf(' ', p)))), cur = at.map(c => Music.show(c[1], sh, k, false)).join(' ');
   const deg = mi ? [[0, 'm'], [3, ''], [5, 'm'], [7, 'm'], [8, ''], [10, ''], [7, ''], [2, 'dim']] : [[0, ''], [2, 'm'], [4, 'm'], [5, ''], [7, ''], [9, 'm'], [0, '/3'], [7, '/7']];
@@ -237,19 +295,20 @@ function songMenu() {
   const s = song(), T = Object.values(DB.sets);
   sheet(s.title, `<label for="fz">Text size <output id="fo">${P.fs}</output></label><input type="range" id="fz" min="12" max="72" value="${P.fs}">
   <div class="opts"><div class="seg"><button data-c="1" aria-pressed="${P.cols !== 2}">One column</button><button data-c="2" aria-pressed="${P.cols === 2}">Two</button></div><div class="seg"><button data-t="dark" aria-pressed="${P.theme === 'dark'}">Dark</button><button data-t="light" aria-pressed="${P.theme !== 'dark'}">Light</button></div></div>
-  <div class="menu"><button data-m="edit">Edit chords</button><button data-m="text">Edit as text<small>Words, sections, title and artist</small></button><button data-m="toset">Add to a set list</button>${s.vid ? `<button data-m="detect">${s.det.length ? 'Detect chords again' : 'Detect chords'}</button>` : ''}<button data-m="lyrics">Find different lyrics</button>${s.vid && s.lyr.length ? `<button data-m="tap">Tap in the timing<small>If lines light up early or late for this version, tap along once and Selah places the chords again</small></button>` : ''}${s.lyr.some(l => l.t != null) ? `<button data-m="nudge">Shift all lyrics earlier or later</button>` : ''}<button data-m="del" class="bad">Delete song</button></div>`, b => {
+  <div class="menu"><button role="switch" id="aw" aria-checked="${P.awake}">Keep screen on<small>While a song is open</small></button></div><div class="menu"><button data-m="edit">Edit chords</button><button data-m="text">Edit as text<small>Words, sections, title and artist</small></button><button data-m="toset">Add to a set list</button>${s.vid ? `<button data-m="detect">${s.det.length ? 'Detect chords again' : 'Detect chords'}</button>` : ''}<button data-m="lyrics">Find different lyrics</button><button data-m="video">${s.vid ? 'Change video' : 'Add a video'}<small>Keep this chart, or load new lyrics to match</small></button>${s.vid && s.lyr.length ? `<button data-m="tap">Tap in the timing<small>If lines light up early or late for this version, tap along once and Selah places the chords again</small></button>` : ''}${s.lyr.some(l => l.t != null) ? `<button data-m="nudge">Shift all lyrics earlier or later</button>` : ''}<button data-m="del" class="bad">Delete song</button></div>`, b => {
     b.querySelector('#fz').oninput = e => { P.fs = +e.target.value; b.querySelector('#fo').textContent = P.fs; document.documentElement.style.setProperty('--fs', P.fs + 'px'); savePrefs(); };
+    b.querySelector('#aw').onclick = e => { P.awake = !P.awake; savePrefs(); e.currentTarget.setAttribute('aria-checked', P.awake); wake(); };
     const seg = (q, f) => b.querySelectorAll(q).forEach(x => x.onclick = () => { f(x); savePrefs(); b.querySelectorAll(q).forEach(y => y.setAttribute('aria-pressed', y === x)); drawSong(true); });
     seg('[data-c]', x => P.cols = +x.dataset.c); seg('[data-t]', x => { P.theme = x.dataset.t; theme(); });
     const M = {
-      edit: () => { shut(); editing = true; drawSong(true); }, text: () => textSheet(s), lyrics: () => lyricsSheet(s), detect: detectSheet, nudge: nudgeSheet, tap: () => { shut(); okRebuild(s, startTap); },
+      edit: () => { shut(); editing = true; drawSong(true); }, text: () => textSheet(s), lyrics: () => lyricsSheet(s), detect: detectSheet, video: videoSheet, nudge: nudgeSheet, tap: () => { shut(); s.moved ? startTap() : okRebuild(s, startTap); },
       toset: () => sheet('Add to a set list', `<div class="menu">${T.map(t => `<button data-id="${esc(t.id)}">${esc(t.name)}<small>${t.items.some(i => i.id === s.id) ? 'Already in this set' : t.items.length + ' songs'}</small></button>`).join('')}</div><p></p><button class="fill" id="ns">New set</button>`, d => { d.querySelectorAll('[data-id]').forEach(x => x.onclick = () => { const t = DB.sets[x.dataset.id]; if (!t.items.some(i => i.id === s.id)) { t.items.push({ id: s.id, shift: shift() }); saveSet(t); } shut(); toast('Added to ' + t.name); }); d.querySelector('#ns').onclick = () => newSet([s.id]); }),
       del: () => { const was = T.map(t => [t, t.items.slice()]); delete DB.songs[s.id]; put('song:' + s.id); T.forEach(t => { if (t.items.some(i => i.id === s.id)) { t.items = t.items.filter(i => i.id !== s.id); saveSet(t); } }); shut(); go({ v: 'home' }, true); toast('Song deleted', 'Undo', () => { DB.songs[s.id] = s; saveSong(s); was.forEach(([t, i]) => { t.items = i; saveSet(t); }); draw(); }); }
     };
     b.querySelectorAll('[data-m]').forEach(x => x.onclick = () => M[x.dataset.m]());
   });
 }
-function nudgeSheet() { const s = song(); okRebuild(s, () => sheet('Shift lyrics timing', `<p>Later if lines light up before they are sung. Earlier if they light up after.</p><div class="row"><button class="soft" data-n="-2">2s earlier</button><button class="soft" data-n="-.5">½s earlier</button><button class="soft" data-n=".5">½s later</button><button class="soft" data-n="2">2s later</button></div><p id="no"></p>`, b => { const p = () => b.querySelector('#no').textContent = `Shifted ${Math.abs(s.off)} seconds ${s.off < 0 ? 'earlier' : 'later'}`; p(); b.querySelectorAll('[data-n]').forEach(x => x.onclick = () => { s.off += +x.dataset.n; rebuild(s); drawSong(true); p(); }); })); }
+function nudgeSheet() { const s = song(), ask = s.moved ? f => f() : f => okRebuild(s, f); let sum = s.moved ? 0 : s.off; ask(() => sheet('Shift lyrics timing', `<p>Later if lines light up before they are sung. Earlier if they light up after.</p><div class="row"><button class="soft" data-n="-2">2s earlier</button><button class="soft" data-n="-.5">½s earlier</button><button class="soft" data-n=".5">½s later</button><button class="soft" data-n="2">2s later</button></div><p id="no"></p>`, b => { const p = () => b.querySelector('#no').textContent = `Shifted ${Math.abs(sum)} seconds ${sum < 0 ? 'earlier' : 'later'}`; p(); b.querySelectorAll('[data-n]').forEach(x => x.onclick = () => { sum += +x.dataset.n; if (s.moved) { retime(s, t => t + +x.dataset.n); saveSong(s); } else { s.off += +x.dataset.n; rebuild(s); } drawSong(true); p(); }); })); }
 
 // ---------- video dock
 let YTp = null, ytReady = false, ytLoading = null, curVid = '', anchor = { t: 0, at: 0 }, nowLine = -1, userScroll = 0, tapping = null, cueing = '';
@@ -260,22 +319,22 @@ async function openVideo(id) {
   if (curVid === id) return; curVid = id; vmsg('');
   try { await ytApi(); } catch { curVid = ''; vmsg('The video needs an internet connection. Your chart still works offline.'); return; }
   if (curVid !== id) return;
-  if (!YTp) { YTp = new YT.Player('yt', { width: '100%', height: '100%', videoId: id, playerVars: { playsinline: 1, rel: 0 }, events: { onReady: () => { ytReady = true; if (curVid && curVid !== id) YTp.cueVideoById(curVid); }, onStateChange: onState, onError: e => { vmsg(ERR[e.data] || 'YouTube could not play this video.'); if (cap) stopListen(false); } } }); }
+  if (!YTp) { YTp = new YT.Player('yt', { width: '100%', height: '100%', videoId: id, playerVars: { playsinline: 1, rel: 0 }, events: { onReady: () => { ytReady = true; if (curVid && curVid !== id) YTp.cueVideoById(curVid); }, onStateChange: onState, onError: e => { vmsg(ERR[e.data] || 'YouTube could not play this video.'); if (cap) stopListen(false); if (V.v === 'song') toast('YouTube could not play this video.', 'Change video', videoSheet); } } }); }
   else if (ytReady) YTp.cueVideoById(id);
 }
 function shutVideo() { if (ytReady) try { YTp.pauseVideo(); } catch { } curVid = ''; }
+const rate = () => { try { return YTp.getPlaybackRate?.() || 1; } catch { return 1; } };
 const playing = () => ytReady && YTp.getPlayerState?.() === 1;
-function mediaTime() { if (!ytReady) return 0; const t = YTp.getCurrentTime() || 0, n = performance.now(); const est = anchor.t + (n - anchor.at) / 1000; if (!playing() || Math.abs(t - est) > .6 || t !== anchor.raw) { if (Math.abs(t - est) > .12 || !playing()) { anchor.t = t; anchor.at = n; } anchor.raw = t; } return playing() ? anchor.t + (performance.now() - anchor.at) / 1000 : t; }
+function mediaTime() { if (!ytReady) return 0; const t = YTp.getCurrentTime() || 0, n = performance.now(); const v = rate(), est = anchor.t + (n - anchor.at) / 1000 * v; if (!playing() || Math.abs(t - est) > .6 * v || t !== anchor.raw) { if (Math.abs(t - est) > .12 * v || !playing()) { anchor.t = t; anchor.at = n; } anchor.raw = t; } return playing() ? anchor.t + (performance.now() - anchor.at) / 1000 * v : t; }
 function onState(e) { if (e.data === 0) { if (cap) stopListen(true); else if (tapping) endTap(); } drawBar(); }
 function drawBar() {
-  const b = $('#bar'), s = song(); if (V.v !== 'song' || !s) return; dock.classList.toggle('novid', !P.video && !cap && !tapping); const t = V.set && DB.sets[V.set];
+  const b = $('#bar'), s = song(); if (V.v !== 'song' || !s) return; dock.hidden = !s.vid || (!P.video && !cap && !tapping); const t = V.set && DB.sets[V.set];
   if (cap) { b.innerHTML = `<span id="live">–</span><span class="meter"><i></i></span><button class="fill" id="sp">Finish</button><span class="grow" id="lm" style="flex-basis:100%;white-space:normal">Listening. Let the song play through, or finish early.</span>`; b.querySelector('#sp').onclick = () => stopListen(true); return; }
   if (tapping) { const L = tapping.lines[tapping.i]; b.innerHTML = `<span class="grow" style="color:var(--ink);white-space:normal;flex-basis:100%">${L ? esc(L.x) : 'All lines timed'}</span><button class="fill" id="tp" style="flex:1;min-height:56px">Tap as this line starts</button><button class="soft" id="tu">Undo</button><button class="soft" id="te">Done</button>`; b.querySelector('#tp').onclick = () => { if (!L) return; if (!playing()) return toast('Play the video first, then tap as each line starts.'); L.t = Math.max(0, mediaTime() - .12); tapping.i++; if (tapping.i >= tapping.lines.length) endTap(); else drawBar(); }; b.querySelector('#tu').onclick = () => { if (tapping.i) { tapping.i--; YTp.seekTo(Math.max(0, tapping.lines[tapping.i].t - 4), true); drawBar(); } }; b.querySelector('#te').onclick = endTap; return; }
   const nx = t && t.items[V.i + 1], pv = t && V.i > 0;
-  b.innerHTML = `<button id="bv">${P.video ? 'Hide video' : 'Show video'}</button>${P.video && s.chart.some(l => l.t != null) ? `<button id="bf" aria-pressed="${P.follow}">${P.follow ? 'Following' : 'Follow song'}</button>` : ''}<span class="grow">${t ? `${V.i + 1} of ${t.items.length}${nx ? ', next: ' + esc(DB.songs[nx.id]?.title) : ''}` : ''}</span>${t ? `<button id="bp" aria-label="Previous song" ${pv ? '' : 'disabled'}>${ic('back')}</button><button id="bn" aria-label="Next song" ${nx ? '' : 'disabled'}>${ic('next')}</button>` : ''}`;
-  b.querySelector('#bv').onclick = () => { P.video = !P.video; savePrefs(); if (P.video) openVideo(s.vid); else if (ytReady) YTp.pauseVideo(); drawBar(); };
+  b.innerHTML = `<button id="bv">Hide video</button>${s.chart.some(l => l.t != null) ? `<button id="bf" aria-pressed="${P.follow}">${P.follow ? 'Following' : 'Follow song'}</button>` : ''}<span class="grow">${t ? `${V.i + 1} of ${t.items.length}${nx ? ', next: ' + esc(DB.songs[nx.id]?.title) : ''}` : ''}</span>${t ? `<button id="bp" aria-label="Previous song" ${pv ? '' : 'disabled'}>${ic('back')}</button><button id="bn" aria-label="Next song" ${nx ? '' : 'disabled'}>${ic('next')}</button>` : ''}`;
+  b.querySelector('#bv').onclick = () => { P.video = false; savePrefs(); if (ytReady) YTp.pauseVideo(); drawSong(true); };
   const f = b.querySelector('#bf'); if (f) f.onclick = () => { P.follow = !P.follow; userScroll = 0; savePrefs(); drawBar(); };
-  const jump = d => { const i = V.i + d; go({ v: 'song', id: t.items[i].id, set: t.id, i }, true); };
   if (t) { b.querySelector('#bp').onclick = () => jump(-1); b.querySelector('#bn').onclick = () => jump(1); }
 }
 setInterval(() => {
@@ -291,6 +350,11 @@ function endTap() {
   if (i < 2) { drawBar(); return toast('Timing not changed.'); }
   const had = lines[i]?.t, gap = lines[i - 1].t; let j = 0; const had0 = s.lyr.filter(l => l.x);
   const d = had0[i - 1].t != null ? gap - (had0[i - 1].t + s.off) : null;
+  if (s.moved && had0.every(l => l.t != null)) { // same chart on a new video: stretch the old timing onto the tapped lines
+    const A = had0.slice(0, i).map(l => l.t + s.off), B = lines.slice(0, i).map(l => l.t);
+    retime(s, t => { if (t <= A[0]) return Math.max(0, t + B[0] - A[0]); for (let k = 1; k < i; k++) if (t <= A[k]) return B[k - 1] + (t - A[k - 1]) / ((A[k] - A[k - 1]) || 1) * (B[k] - B[k - 1]); return t + B[i - 1] - A[i - 1]; });
+    s.moved = false; saveSong(s); drawSong(true); return toast('Timing saved for the new video.');
+  }
   s.lyr = s.lyr.map(l => { if (!l.x) return l; const k = j++; if (k < i) return { x: l.x, t: lines[k].t }; return l.t != null && d != null ? { x: l.x, t: l.t + s.off + d } : { x: l.x, t: gap + (k - i + 1) * 5 }; }); s.off = 0; rebuild(s); drawSong(true); toast(s.det.length ? 'Timing saved and chords placed again.' : 'Timing saved.');
 }
 
@@ -298,10 +362,38 @@ function endTap() {
 let cap = null;
 function detectSheet() {
   const s = song(), tab = !!navigator.mediaDevices?.getDisplayMedia && !/iPhone|iPad|Android/.test(navigator.userAgent) && !(navigator.maxTouchPoints > 1);
-  sheet('Detect chords', `<p>YouTube does not let apps read a video's sound directly, so Selah listens while it plays. Keep the volume up, unplug headphones and stay somewhere quiet. Playing the whole song gives the best chart.</p><div class="menu">${tab ? '<button data-h="tab">Listen to this tab<small>Cleanest sound. When the browser asks, choose this tab and turn on tab audio.</small></button>' : ''}<button data-h="mic">Listen with the microphone<small>The song plays from the start. Sound is analyzed on this device and never uploaded.</small></button><button data-h="file">Use an audio file<small>Fastest and most accurate, if you have the song as a file. It should start where the video starts.</small></button></div>`, b => b.querySelectorAll('[data-h]').forEach(x => x.onclick = () => { const h = x.dataset.h; if (h === 'file') { pickFile('audio/*,video/mp4,video/quicktime', f => okRebuild(s, () => fromFile(f))); return; } const go = () => { shut(); listen(h); }; s.hand ? okRebuild(s, go) : go(); }));
+  sheet('Detect chords', `<div class="seg"><button data-f="1" aria-pressed="${P.fast}">Fast</button><button data-f="" aria-pressed="${!P.fast}">Careful</button></div><p id="fd"></p><div class="menu">${tab ? '<button data-h="tab">Listen to this tab<small>Cleanest sound. When the browser asks, choose this tab and turn on tab audio.</small></button>' : ''}<button data-h="mic">Listen with the microphone<small>Volume up, headphones unplugged, somewhere quiet. Sound never leaves this device.</small></button></div><div class="menu"><button data-h="file">Use an audio file<small>Done in seconds and the most accurate, if you own the song as a file. It should start where the video starts.</small></button></div>`, b => {
+    const say = () => b.querySelector('#fd').textContent = P.fast ? 'Plays at double speed and listens to repeated choruses once. Chords that change quickly can be missed.' : 'Plays the whole song at normal speed. Slower, but the most reliable way to listen.'; say();
+    b.querySelectorAll('[data-f]').forEach(x => x.onclick = () => { P.fast = !!x.dataset.f; savePrefs(); b.querySelectorAll('[data-f]').forEach(y => y.setAttribute('aria-pressed', y === x)); say(); });
+    b.querySelectorAll('[data-h]').forEach(x => x.onclick = () => { const h = x.dataset.h; if (h === 'file') { pickFile('audio/*,video/mp4,video/quicktime', f => okRebuild(s, () => fromFile(f))); return; } const go = () => { shut(); listen(h); }; s.hand ? okRebuild(s, go) : go(); });
+  });
+}
+// Which parts of the song need hearing? A stanza with the same words as an earlier one is
+// skipped and copied, except the last repeat, which often changes key.
+function stanzas(s) { const o = []; let c = null; s.lyr.forEach(l => { if (!l.x) { c = null; return; } if (!c) o.push(c = { L: [] }); c.L.push({ x: l.x, t: l.t == null ? null : l.t + (s.off || 0) }); }); o.forEach(c => c.id = c.L.map(l => Music.norm(l.x)).join('|')); return o; }
+function plan(s, dur) {
+  const S = stanzas(s); if (S.length < 3 || s.moved || !s.ldur || !dur || Math.abs(s.ldur - dur) > 5 || S.some(c => c.L.some(l => l.t == null))) return null;
+  const seen = {}, last = {}; S.forEach((c, i) => last[c.id] = i); const segs = []; let skipped = 0;
+  S.forEach((c, i) => {
+    c.a = c.L[0].t; c.b = S[i + 1] ? S[i + 1].L[0].t : dur;
+    if (seen[c.id] != null && last[c.id] !== i) { c.from = seen[c.id]; skipped++; return; } if (seen[c.id] == null) seen[c.id] = i;
+    const a = i ? Math.max(0, c.a - 2) : c.a < 32 ? 0 : c.a - 6, b = Math.min(c.b + .5, c.L[c.L.length - 1].t + 14, dur), p = segs[segs.length - 1];
+    if (p && a - p.b < 4) p.b = Math.max(p.b, b); else segs.push({ a, b });
+  });
+  return skipped ? { segs, S } : null;
+}
+function copyRepeats(S, det) {
+  const out = det.slice();
+  S.filter(c => c.from != null).forEach(c => {
+    const f = S[c.from], A = f.L.map(l => l.t), B = c.L.map(l => l.t), n = A.length;
+    const warp = t => { if (t <= A[0]) return B[0]; for (let k = 1; k < n; k++) if (t <= A[k]) return B[k - 1] + (t - A[k - 1]) / ((A[k] - A[k - 1]) || 1) * (B[k] - B[k - 1]); return B[n - 1] + t - A[n - 1]; };
+    let first = null; det.forEach(d => { if (d.t <= A[0]) first = d; });
+    if (first) out.push({ t: B[0], n: first.n }); det.forEach(d => { if (d.t > A[0] && d.t < f.b) { const t = warp(d.t); if (t < c.b) out.push({ t: +t.toFixed(2), n: d.n }); } });
+  });
+  return out.sort((a, b) => a.t - b.t).filter((d, i, a) => !i || a[i - 1].n !== d.n);
 }
 async function listen(how) {
-  const s = song(); let st, ctx; const AC = self.AudioContext || self.webkitAudioContext;
+  const s = song(), fast = P.fast; let st, ctx; const AC = self.AudioContext || self.webkitAudioContext;
   try {
     ctx = new AC(); ctx.resume();
     try { if (navigator.audioSession) navigator.audioSession.type = 'play-and-record'; } catch { }
@@ -313,33 +405,42 @@ async function listen(how) {
     await ctx.audioWorklet.addModule(url); URL.revokeObjectURL(url);
     const node = new AudioWorkletNode(ctx, 't'), mute = ctx.createGain(); mute.gain.value = 0; src.connect(node); node.connect(mute); mute.connect(ctx.destination);
     await ctx.resume();
-    const L = new Engine.Listener(ctx.sampleRate); cap = { how, st, ctx, L, last: null, quiet: 0, lag: how === 'mic' ? .12 : .06, live: 0 };
+    if (fast && s.lid && s.ldur == null) try { s.ldur = (await get('https://lrclib.net/api/get/' + +s.lid)).duration || 0; } catch { }
+    const pl = fast ? plan(s, YTp.getDuration?.() || 0) : null, L = new Engine.Listener(ctx.sampleRate, 1, fast ? 3072 : 8192); cap = { how, st, ctx, L, fast, pl, k: 0, sought: performance.now(), last: null, quiet: 0, lag: how === 'mic' ? .12 : .06, live: 0 };
     node.port.onmessage = ({ data }) => heard(data);
     st.getTracks().forEach(t => t.onended = () => cap && stopListen(true));
-    drawSong(true); YTp.unMute(); YTp.setVolume(100); YTp.seekTo(0, true); YTp.playVideo();
+    drawSong(true); YTp.unMute(); YTp.setVolume(100); if (fast) YTp.setPlaybackRate(2); YTp.seekTo(pl ? pl.segs[0].a : 0, true); YTp.playVideo();
   } catch (e) {
     ctx?.close().catch(() => { }); cap = null; sessionBack(); const m = e.name === 'NotAllowedError' ? (how === 'tab' ? 'Tab sound was not shared, so nothing was recorded.' : 'Selah needs the microphone to hear the song. Allow it for this site in Settings, then try again.') : e.message === 'noaudio' ? 'No sound was shared. Try again and turn on “tab audio”.' : e.message === 'video' ? 'The video did not load. Check your connection and try again.' : 'Listening could not start on this device. Try an audio file instead.'; toast(m); drawSong(true);
   }
 }
 const sessionBack = () => { try { if (navigator.audioSession) navigator.audioSession.type = 'auto'; } catch { } };
+function left(now, v) { const S = cap.pl?.segs, d = YTp.getDuration?.() || 0, r = (S ? S.slice(cap.k).reduce((a, g, i) => a + g.b - (i ? g.a : Math.max(g.a, now)), 0) : d - now) / v; return r > 0 && d ? `Listening${v > 1 ? ' at double speed' : ''}, about ${r > 90 ? Math.round(r / 60) + ' minutes' : Math.max(5, Math.round(r / 5) * 5) + ' seconds'} left` : 'Listening'; }
 function heard(x) {
   if (!cap) return; if (!playing()) { cap.last = null; const w = $('#lm'); if (w) w.textContent = 'Tap play on the video to start.'; return; }
-  const now = mediaTime(); if (!cap) return; const t = now - cap.lag, step = x.length / cap.ctx.sampleRate;
-  if (cap.last == null || Math.abs(t - cap.last - step) > .35) { cap.L.reset(); cap.last = t; } else cap.last += step + (t - cap.last - step) * .05;
+  const v = rate(); if (cap.fast && v < 2 && performance.now() - (cap.asked || 0) > 1500) { cap.asked = performance.now(); YTp.setPlaybackRate(2); }
+  const now = mediaTime(); if (!cap) return; cap.L.setSpeed(v); const t = now - cap.lag * v, step = x.length / cap.ctx.sampleRate * v, g = cap.pl?.segs[cap.k];
+  if (g) {
+    const settling = performance.now() - cap.sought < 2500;
+    if (now < g.a - 1.5 || now > g.b + 3) { cap.last = null; if (!settling) { cap.sought = performance.now(); YTp.seekTo(g.a, true); } return; }
+    if (now >= g.b) { const n = cap.pl.segs[++cap.k]; if (!n) return stopListen(true); cap.last = null; cap.sought = performance.now(); YTp.seekTo(n.a, true); return; }
+  }
+  if (cap.last == null || Math.abs(t - cap.last - step) > .35 * v) { cap.L.reset(); cap.last = t; } else cap.last += step + (t - cap.last - step) * .05;
   const n0 = cap.L.frames.length; cap.L.push(x, cap.last);
   let r = 0; for (const v of x) r += v * v; r = Math.sqrt(r / x.length); const mt = $('#bar .meter i'); if (mt) mt.style.width = Math.min(100, Math.max(3, 100 + 20 * Math.log10(r + 1e-6) * 1.6)) + '%';
-  cap.quiet = r < 4e-4 ? cap.quiet + step : 0; const lm = $('#lm'); if (lm) lm.textContent = cap.quiet > 4 ? 'I can barely hear the song. Turn the volume up and unplug headphones.' : 'Listening. Let the song play through, or finish early.';
+  cap.quiet = r < 4e-4 ? cap.quiet + step : 0; const lm = $('#lm'); if (lm) lm.textContent = cap.quiet > 4 ? 'I can barely hear the song. Turn the volume up and unplug headphones.' : left(now, v);
   if (cap.L.frames.length > n0 && performance.now() - cap.live > 700) { cap.live = performance.now(); const c = Engine.detect(cap.L.frames.slice(-60)).chords.pop(), l = $('#live'); if (c && l) l.textContent = Music.show(c.n, 0, 'C', true); }
 }
 function stopListen(keep) {
-  const c = cap; if (!c) return; cap = null; c.st.getTracks().forEach(t => { t.onended = null; t.stop(); }); c.ctx.close().catch(() => { }); sessionBack(); if (ytReady) YTp.pauseVideo();
-  if (keep) finish(song(), c.L.frames); else if (V.v === 'song') drawBar();
+  const c = cap; if (!c) return; cap = null; c.st.getTracks().forEach(t => { t.onended = null; t.stop(); }); c.ctx.close().catch(() => { }); sessionBack(); if (ytReady) { YTp.pauseVideo(); if (c.fast) YTp.setPlaybackRate(1); }
+  if (keep) finish(song(), c.L.frames, c.pl); else if (V.v === 'song') drawBar();
 }
-function finish(s, frames) {
-  const r = Engine.detect(frames).chords; if (r.length < 2) { drawSong(true); return toast('Not enough of the song was heard to find chords. Try again with the volume up.'); }
+function finish(s, frames, pl) {
+  const parts = pl ? pl.segs.map(g => frames.filter(f => f.t >= g.a - 2 && f.t <= g.b + 1)).filter(f => f.length > 12) : [frames], r = parts.flatMap(f => Engine.detect(f).chords); if (r.length < 2) { drawSong(true); return toast('Not enough of the song was heard to find chords. Try again with the volume up.'); }
   const a = Math.min(...frames.map(f => f.t)), z = Math.max(...frames.map(f => f.t)), fresh = r.map(({ t, n }) => ({ t, n }));
-  s.det = [...s.det.filter(d => d.t < a - .3), ...fresh, ...s.det.filter(d => d.t > z)]; rebuild(s); if (P.mode === 'lyrics') { P.mode = 'chords'; savePrefs(); } drawSong();
-  toast(`Found ${new Set(r.map(c => c.n)).size} chords, key of ${s.key}. Tap ⋯ then Edit chords to fix any.`);
+  if (s.moved) { s.det = []; s.moved = false; }
+  s.det = pl ? copyRepeats(pl.S, fresh.sort((a, b) => a.t - b.t)) : [...s.det.filter(d => d.t < a - .3), ...fresh, ...s.det.filter(d => d.t > z)]; rebuild(s); if (P.mode === 'lyrics') { P.mode = 'chords'; savePrefs(); } drawSong();
+  toast(`Found ${new Set(r.map(c => c.n)).size} chords, key of ${s.key}. Fix any with Edit chords in the ⋯ menu.`);
 }
 function pickFile(accept, fn) { const p = $('#pick'); p.accept = accept; p.value = ''; p.onchange = () => p.files[0] && fn(p.files[0]); p.click(); }
 async function fromFile(f) {
@@ -376,7 +477,16 @@ function settings() {
   });
 }
 
-let lock = null; async function wake() { try { if (V.v === 'song' && document.visibilityState === 'visible') { if (!lock || lock.released) lock = await navigator.wakeLock.request('screen'); } else { await lock?.release(); lock = null; } } catch { } }
+let lock = null, asking = false;
+async function wake() {
+  const want = V.v === 'song' && P.awake && document.visibilityState === 'visible';
+  if (!want) { const l = lock; lock = null; l?.release().catch(() => { }); return; }
+  if (asking || (lock && !lock.released) || !navigator.wakeLock) return; asking = true;
+  try { lock = await navigator.wakeLock.request('screen'); } catch { lock = null; } asking = false;
+  if (lock && (V.v !== 'song' || !P.awake)) wake();
+}
+// iOS can drop the request, for example after a call or a fold: ask again
+setInterval(wake, 5000); addEventListener('pointerdown', wake, true); addEventListener('focus', wake); addEventListener('resize', wake);
 addEventListener('visibilitychange', wake);
 addEventListener('keydown', e => { if (V.v !== 'song' || !$('#sheet').hidden || /INPUT|TEXTAREA/.test(e.target.tagName)) return; const m = app.querySelector('main'); if (e.key === 'PageDown' || e.key === 'ArrowDown') { m.scrollBy({ top: m.clientHeight * .7 }); e.preventDefault(); } if (e.key === 'PageUp' || e.key === 'ArrowUp') { m.scrollBy({ top: -m.clientHeight * .7 }); e.preventDefault(); } });
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
