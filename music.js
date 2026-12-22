@@ -1,0 +1,201 @@
+// Chord names, keys, transposing, and reading/writing charts. No DOM here.
+const Music = (() => {
+  const L = 'CDEFGAB', LP = [0, 2, 4, 5, 7, 9, 11];
+  const KEYS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
+  const MKEYS = ['Cm', 'C#m', 'Dm', 'Ebm', 'Em', 'Fm', 'F#m', 'Gm', 'G#m', 'Am', 'Bbm', 'Bm'];
+  const pc = n => ((LP[L.indexOf(n[0])] + (n[1] === '#' ? 1 : n[1] === 'b' ? -1 : 0)) % 12 + 12) % 12;
+  const RX = /^([A-G][#b]?)((?:maj|min|dim|aug|sus|add|omit|no|m|M|\+|-|°|ø|\d|\(|\)|#|b|,)*)(?:\/([A-G][#b]?))?$/;
+  const clean = s => s.replace(/♯/g, '#').replace(/♭/g, 'b').trim();
+  const isChord = s => RX.test(clean(s));
+
+  // steps above the key note -> [letters up, accidental]
+  const STEP = [[0, 0], [0, 1], [1, 0], [2, -1], [2, 0], [3, 0], [3, 1], [4, 0], [5, -1], [5, 0], [6, -1], [6, 0]];
+  function spell(p, key, bass) {
+    const minor = key.endsWith('m');
+    let tonic = minor ? key.slice(0, -1) : key;
+    if (minor) { // spell a minor key like its relative major
+      const rp = (pc(tonic) + 3) % 12, li = (L.indexOf(tonic[0]) + 2) % 7;
+      const a = ((rp - LP[li] + 18) % 12) - 6;
+      tonic = L[li] + (a === 1 ? '#' : a === -1 ? 'b' : '');
+    }
+    const d = ((p - pc(tonic)) % 12 + 12) % 12;
+    const up = d === 8 && (bass || minor) ? 4 : STEP[d][0];
+    const li = (L.indexOf(tonic[0]) + up) % 7;
+    const a = ((p - LP[li] + 18) % 12) - 6;
+    if (Math.abs(a) > 1) return KEYS[p];
+    return L[li] + (a === 1 ? '#' : a === -1 ? 'b' : '');
+  }
+  function show(name, shift, key, simple) {
+    const m = RX.exec(clean(name)); if (!m) return name;
+    let q = m[2], b = m[3];
+    if (simple) { q = /^(m(?!aj)|min|-)/.test(q) ? 'm' : /^(dim|°|ø)/.test(q) ? 'dim' : /^(aug|\+)/.test(q) ? 'aug' : ''; b = null; }
+    return spell((pc(m[1]) + shift + 12) % 12, key, false) + q + (b ? '/' + spell((pc(b) + shift + 12) % 12, key, true) : '');
+  }
+  const keyPc = k => pc(k.replace('m', ''));
+  const keyAt = (key, shift) => (key.endsWith('m') ? MKEYS : KEYS)[((keyPc(key) + shift) % 12 + 12) % 12];
+
+  // chords: [[name, weight]]
+  function guessKey(ch) {
+    if (!ch.length) return 'C';
+    const w = {};
+    ch.forEach(([n, d]) => { const m = RX.exec(clean(n)); if (m) { const k = pc(m[1]) + (/^(m(?!aj)|min|-)/.test(m[2]) ? 'm' : ''); w[k] = (w[k] || 0) + d; } });
+    const tot = Object.values(w).reduce((a, b) => a + b, 0) || 1;
+    const root = c => { const m = RX.exec(clean(c[0])); return m ? pc(m[1]) + (/^(m(?!aj)|min|-)/.test(m[2]) ? 'm' : '') : ''; };
+    const first = root(ch[0]), last = root(ch[ch.length - 1]);
+    let best = -1, key = 'C';
+    for (let k = 0; k < 12; k++) {
+      const g = (o, s, v) => (w[(k + o) % 12 + s] || 0) / tot * v;
+      const dia = g(0, '', 1.25) + g(2, 'm', 1) + g(4, 'm', 1) + g(5, '', 1.1) + g(7, '', 1.1) + g(9, 'm', 1) + g(10, '', .25) + g(2, '', .2) + g(4, '', .2);
+      const maj = dia + (first === k + '' ? .06 : 0) + (last === k + '' ? .08 : 0);
+      const r = (k + 9) % 12 + 'm';
+      const min = dia - .1 + g(9, 'm', .3) - g(0, '', .3) + (first === r ? .08 : 0) + (last === r ? .1 : 0) + g(4, '', .5);
+      if (maj > best) { best = maj; key = KEYS[k]; }
+      if (min > best) { best = min; key = MKEYS[(k + 9) % 12]; }
+    }
+    return key;
+  }
+
+  // ---- charts: [{s:'Verse 1'} | {x:'text', c:[[pos,'G']], t:seconds?}]
+  const SEC = /^(verse|v|chorus|pre[- ]?chorus|post[- ]?chorus|bridge|intro|outro|ending|end|interlude|instrumental|inst|turnaround|tag|refrain|vamp|coda|solo|break|hook|전주|간주|후주|후렴|브릿지|엔딩|[1-9]절|절)\s*\d*\s*[a-d]?\s*(\(?x?\s*\d+x?\)?)?\s*:?$/i;
+  const wide = c => /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\uff00-\uff60]/.test(c) ? 2 : 1;
+  const toks = l => [...l.matchAll(/\S+/g)];
+  const FILL = /^(\||\|\||-|–|x\d+|\d+x|\(x?\d+x?\)|N\.?C\.?|%|\/)$/i;
+  function chordLine(l) {
+    const t = toks(l); if (!t.length) return false;
+    let n = 0;
+    for (const m of t) { if (isChord(m[0].replace(/^[([|]+|[)\]|]+$/g, ''))) n++; else if (!FILL.test(m[0])) return false; }
+    return n > 0;
+  }
+  function parse(text) {
+    const src = text.replace(/\r/g, '').replace(/\t/g, '    ').split('\n'), out = [], meta = {};
+    let pend = null;
+    const flush = () => { if (pend) { out.push({ x: '', c: pend.map((p, i) => [i, p[1]]) }); pend = null; } };
+    for (const raw of src) {
+      const l = raw.replace(/\s+$/, ''), tr = l.trim();
+      const dir = /^\{\s*([^:}]+)\s*:?\s*([^}]*)\}$/.exec(tr);
+      if (dir) {
+        const k = dir[1].toLowerCase(), v = dir[2].trim();
+        if (/^(title|t)$/.test(k)) meta.title = v; else if (/^(artist|subtitle|st)$/.test(k)) meta.artist = v; else if (k === 'key') meta.key = v;
+        else if (/^(comment|c)$/.test(k) && v) { flush(); out.push({ s: v }); }
+        else if (/^(soc|start_of_chorus)$/.test(k)) { flush(); out.push({ s: v || 'Chorus' }); }
+        else if (/^(sov|start_of_verse)$/.test(k)) { flush(); out.push({ s: v || 'Verse' }); }
+        else if (/^(sob|start_of_bridge)$/.test(k)) { flush(); out.push({ s: v || 'Bridge' }); }
+        continue;
+      }
+      if (!tr) { flush(); if (out.length && !out[out.length - 1].gap) out.push({ gap: 1 }); continue; }
+      const br = /^\[([^\]]+)\]:?$/.exec(tr);
+      if (br && !isChord(br[1])) { flush(); out.push({ s: br[1] }); continue; }
+      if (SEC.test(tr)) { flush(); out.push({ s: tr.replace(/:$/, '') }); continue; }
+      if (/\[[^\]]+\]/.test(l) && [...l.matchAll(/\[([^\]]+)\]/g)].some(m => isChord(m[1]))) {
+        flush(); let x = '', c = [], i = 0;
+        for (const m of l.matchAll(/\[([^\]]+)\]/g)) { x += l.slice(i, m.index); if (isChord(m[1])) c.push([x.length, clean(m[1])]); else x += m[0]; i = m.index + m[0].length; }
+        x += l.slice(i);
+        if (!x.trim()) { c = c.map((k, j) => [j, k[1]]); x = ''; }
+        out.push({ x, c }); continue;
+      }
+      if (chordLine(l)) { flush(); pend = toks(l).map(m => [m.index, clean(m[0].replace(/^[([|]+|[)\]|]+$/g, ''))]).filter(p => isChord(p[1])); continue; }
+      const c = [];
+      if (pend) { // chord columns -> character positions
+        const cols = []; let w = 0; for (const ch of l) { for (let k = 0; k < ch.length; k++) cols.push(w); w += wide(ch); }
+        for (const [col, n] of pend) { let p = cols.findIndex(v => v >= col); if (p < 0) p = l.length; else if (l[p] === ' ' && l.slice(p).trim()) while (l[p] === ' ') p++; c.push([p, n]); }
+        pend = null;
+      }
+      const lead = l.length - l.trimStart().length;
+      out.push({ x: l.trimStart(), c: c.map(([p, n]) => [Math.max(0, p - lead), n]) });
+    }
+    flush();
+    while (out.length && out[out.length - 1].gap) out.pop();
+    return { lines: out, meta };
+  }
+  function write(lines) {
+    const o = [];
+    lines.forEach((l, i) => {
+      if (l.gap) return o.push('');
+      if (l.s != null) { if (i && o[o.length - 1] !== '') o.push(''); return o.push(`[${l.s}]`); }
+      let x = l.x || '', r = '', p = 0;
+      if (!x) return o.push((l.c || []).map(c => `[${c[1]}]`).join(' '));
+      (l.c || []).slice().sort((a, b) => a[0] - b[0]).forEach(([q, n]) => { q = Math.min(q, x.length); r += x.slice(p, q) + `[${n}]`; p = q; });
+      o.push(r + x.slice(p));
+    });
+    return o.join('\n');
+  }
+  const allChords = lines => lines.flatMap(l => (l.c || []).map(c => [c[1], 1]));
+
+  // ---- lyrics records -> timed lines
+  const norm = s => s.toLowerCase().replace(/\([^)]*\)/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  function yamlStr(s) { s = s.trim(); if (s[0] === "'") return s.slice(1, -1).replace(/''/g, "'"); if (s[0] === '"') { try { return JSON.parse(s); } catch { return s.slice(1, -1); } } return s; }
+  function timed(rec) {
+    let lines = [];
+    const f = rec.lyricsfile || '';
+    if (/\n\s*words:/.test(f)) {
+      let cur = null, w = null, inWords = false;
+      for (const l of f.split('\nplain:')[0].split('\n')) {
+        let m;
+        if ((m = /^\s*- text: ?(.*)$/.exec(l))) {
+          const ind = l.search(/-/);
+          if (inWords && cur && ind > cur.ind) { w = { x: yamlStr(m[1].replace(/ $/, '')) }; const raw = m[1].trim(); if (raw[0] !== "'" && raw[0] !== '"') w.x = raw; cur.w.push(w); }
+          else { cur = { ind, x: yamlStr(m[1]).trim(), w: [] }; w = null; inWords = false; lines.push(cur); }
+        } else if (/^\s*words:/.test(l)) inWords = true;
+        else if (cur && (m = /^\s*start_ms: (\d+)/.exec(l))) { (w || cur).t = m[1] / 1000; }
+        else if (cur && !w && (m = /^\s*end_ms: (\d+)/.exec(l))) cur.e = m[1] / 1000;
+      }
+      lines = lines.map(l => { let p = 0; const ws = l.w.map(q => { const s = q.x.trim(); let i = l.x.indexOf(s, p); if (i < 0) i = p; p = i + s.length; return [i, q.t]; }); return { x: l.x, t: l.t, e: l.e, w: ws.length ? ws : undefined }; });
+    } else if (rec.syncedLyrics) {
+      for (const l of rec.syncedLyrics.split('\n')) { const m = /^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$/.exec(l.trim()); if (m) lines.push({ t: +m[1] * 60 + +m[2], x: m[3].trim() }); }
+      lines.forEach((l, i) => { if (!l.x && i) lines[i - 1].e = l.t; });
+    }
+    const plain = (rec.plainLyrics || '').split('\n').map(s => s.trim());
+    if (!lines.some(l => l.x)) return plain.map(x => ({ x }));
+    lines = lines.filter(l => l.x);
+    // stanza breaks come from the plain text
+    const st = plain.map((x, i) => x && (!i || !plain[i - 1]) ? 1 : 0); let j = 0;
+    lines.forEach(l => { for (let k = j; k < Math.min(plain.length, j + 8); k++) if (plain[k] && norm(plain[k]) === norm(l.x)) { if (st[k]) l.b = 1; j = k + 1; break; } });
+    if (lines.filter(l => l.b).length < 2) lines.forEach((l, i) => { if (!i || l.t - lines[i - 1].t > 9) l.b = 1; });
+    lines[0].b = 1;
+    const out = []; lines.forEach(l => { if (l.b && out.length) out.push({ x: '' }); const { b, ...r } = l; out.push(r); });
+    return out;
+  }
+  // lyric lines ('' = stanza break) + detected chords [{t,n}] -> chart
+  function build(lyr, det, off = 0) {
+    const st = []; let cur = null;
+    lyr.forEach(l => { if (!l.x) { cur = null; return; } if (!cur) st.push(cur = []); cur.push({ ...l, t: l.t == null ? undefined : l.t + off, e: l.e == null ? undefined : l.e + off, w: l.w && l.w.map(w => [w[0], w[1] + off]), c: [] }); });
+    const id = s => s.slice(0, 4).map(l => norm(l.x)).join('|'), n = {}; st.forEach(s => n[id(s)] = (n[id(s)] || 0) + 1);
+    const seen = []; let v = 0;
+    // sung most often = chorus; other repeats keep the name they had
+    const top = Math.max(0, ...Object.values(n)), chor = top > 1 ? id(st.find(s => n[id(s)] === top)) : null, names = {};
+    const secs = st.map(s => { const k = id(s); if (k === chor) return 'Chorus'; if (!names[k]) names[k] = seen.length && v >= 2 && seen.filter(x => x === 'Chorus').length >= 2 ? 'Bridge' : 'Verse ' + ++v; seen.push(names[k]); return names[k]; }).map((s, i, a) => { if (s === 'Chorus') return s; const before = a.slice(0, i).filter(x => x === 'Chorus').length; return before >= 2 ? 'Bridge' : s; });
+    const flat = st.flat(), hasT = flat.length && flat.every(l => l.t != null);
+    const out = [];
+    const extra = {}; // chords with no words, keyed by index of the line they come before
+    if (hasT && det.length) {
+      flat.forEach((l, i) => { const nx = flat[i + 1] ? flat[i + 1].t : 1e9, est = l.t + Math.max(1.6, l.x.length * .13); l.end = Math.min(nx, Math.max(l.e && l.e < nx - .3 ? l.e : 0, l.w ? l.w[l.w.length - 1][1] + 1 : est)); if (l.w == null && nx - l.t < 9) l.end = Math.min(nx, l.t + Math.max(est - l.t, (nx - l.t) * .85)); });
+      for (const d of det) {
+        let i = -1; while (i + 1 < flat.length && flat[i + 1].t - .45 <= d.t) i++;
+        const l = flat[i], nx = flat[i + 1] ? flat[i + 1].t : 1e9;
+        if (!l || (d.t > l.end + .8 && nx - l.end > 5)) { (extra[i + 1] = extra[i + 1] || []).push(d); continue; }
+        let p;
+        if (d.t >= l.end - .1 && d.t > l.t + .5) p = l.x.length;
+        else if (l.w) { p = 0; for (const w of l.w) if (w[1] <= d.t + .22) p = w[0]; }
+        else { const at = Math.max(0, (d.t - l.t) / (l.end - l.t)) * l.x.length, starts = [0, ...[...l.x.matchAll(/\s+/g)].map(m => m.index + m[0].length)]; p = starts.reduce((a, b) => Math.abs(b - at) < Math.abs(a - at) ? b : a, 0); }
+        const same = l.c.find(c => c[0] === p);
+        if (same) { if (p < l.x.length) same[1] = d.n; else l.c.push([p, d.n]); } else l.c.push([p, d.n]);
+      }
+    }
+    const gapLine = (k, title) => { const g = extra[k]; if (!g) return; out.push({ s: title }); for (let i = 0; i < g.length; i += 4) out.push({ x: '', c: g.slice(i, i + 4).map((d, j) => [j, d.n]), t: g[i].t }); };
+    let k = 0, sounding = t => { let r = null; for (const d of det) if (d.t <= t + .1) r = d.n; return r; };
+    st.forEach((s, i) => {
+      if (extra[k]) gapLine(k, k ? 'Instrumental' : 'Intro');
+      out.push({ s: secs[i] });
+      s.forEach((l, q) => {
+        if (q && extra[k]) gapLine(k, 'Instrumental');
+        if (hasT && !q && det.length && !l.c.some(c => c[0] === 0)) { const h = sounding(l.t); if (h) l.c.unshift([0, h]); }
+        const o = { x: l.x, c: l.c }; if (l.t != null) o.t = l.t; out.push(o); k++;
+      });
+    });
+    if (hasT) gapLine(k, 'Outro');
+    if (!hasT && det.length) { out.push({ s: 'Detected chords' }); for (let i = 0; i < det.length; i += 4) out.push({ x: '', c: det.slice(i, i + 4).map((d, j) => [j, d.n]), t: det[i].t }); }
+    return out;
+  }
+  return { KEYS, MKEYS, pc, isChord, clean, show, spell, keyAt, keyPc, guessKey, parse, write, allChords, timed, build, norm };
+})();
+if (typeof module !== 'undefined') module.exports = Music;
