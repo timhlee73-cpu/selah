@@ -135,6 +135,7 @@ function splitTitle(t) {
   const p = s.split(/\s[-–—]\s|\s?:\s/).map(x => x.trim()).filter(Boolean);
   const title = (p[0] || t).replace(/\s*(,|-)?\s*\blive\b.*$/i, '').trim() || t;
   if (p[1]) names.push(p[1].replace(/\blive\b.*$/i, '').trim());
+  t.split(/\s[|｜]\s|\/\//).slice(1, 3).forEach(x => { x = x.replace(/[\[(【][^\])】]*[\])】]/g, ' ').replace(/\b(official|lyric|lyrics|music|video|audio|live)\b/gi, ' ').replace(/\s+/g, ' ').trim(); if (x && x.length < 40) names.push(x); });
   return { title, names: names.filter(Boolean), alt: p[1] };
 }
 const get = async (u, ms = 12000) => { const c = new AbortController(), k = setTimeout(() => c.abort(), ms); try { const r = await fetch(u, { signal: c.signal, headers: u.includes('lrclib') ? { 'Lrclib-Client': 'Selah v1 (github.com/timhlee73-cpu/selah)' } : {} }); if (!r.ok) throw Error(r.status); return await r.json(); } finally { clearTimeout(k); } };
@@ -144,17 +145,47 @@ async function findLyrics(vt, channel, dur) {
   const add = o => { const s = new URLSearchParams(o).toString(); if (!qs.includes(s)) qs.push(s); };
   g.names.forEach(a => add({ track_name: g.title, artist_name: a }));
   if (g.alt) add({ track_name: g.alt, artist_name: g.title });
-  if (channel) add({ q: g.title + ' ' + channel });
+  const who = (channel || '').replace(/\s*-\s*Topic$|\b(official|music|vevo|tv|channel)\b/gi, ' ').replace(/VEVO$/, '').replace(/\s+/g, ' ').trim();
+  if (who) { add({ track_name: g.title, artist_name: who }); add({ q: g.title + ' ' + who }); }
   add({ track_name: g.title });
   let fails = 0;
-  for (const q of qs.slice(0, 5)) { try { (await get(API + q)).forEach(r => { if (!r.instrumental && (r.plainLyrics || r.syncedLyrics)) seen.set(r.id, r); }); } catch { fails++; } if (seen.size >= 8) break; await new Promise(r => setTimeout(r, 200)); }
+  for (const q of qs.slice(0, 7)) { try { (await get(API + q)).forEach(r => { if (!r.instrumental && (r.plainLyrics || r.syncedLyrics)) seen.set(r.id, r); }); } catch { fails++; } if (seen.size >= 30) break; await new Promise(r => setTimeout(r, 200)); }
   if (!seen.size && fails) throw Error('net');
   return rank([...seen.values()], vt + ' ' + channel, g.title, dur);
 }
+const artistHit = (r, C) => Music.norm((r.artistName || '').replace(/\u0000/g, ' and ')).split(/ (?:and|feat|with|ft) |,/).some(x => x.trim() && C.includes(' ' + x.trim() + ' '));
+// The same song is often recorded many times, so the artist and the length decide.
 function rank(list, ctx, title, dur) {
   const N = Music.norm, C = ' ' + N(ctx) + ' ', T = N(title);
-  const sc = r => { const n = N(r.trackName || r.name || ''), a = N(r.artistName || ''); let s = n === T ? 4 : C.includes(' ' + n + ' ') ? 2.5 : 0; s += a.split(/ (?:and|feat|with) |,/).some(x => x && C.includes(' ' + x.trim() + ' ')) ? 3 : 0; s += r.syncedLyrics ? 1.5 : 0; s += r.hasWordSync ? .6 : 0; if (dur && r.duration) s += Math.max(-1.5, 2.2 - Math.abs(r.duration - dur) / 6); return s; };
-  return list.map(r => [sc(r), r]).sort((a, b) => b[0] - a[0]).filter(x => x[0] > 1).map(x => x[1]);
+  const len = d => d <= 2 ? 2.8 : d <= 6 ? 2.2 : d <= 15 ? .8 : d <= 40 ? -.6 : -1.6;
+  const sc = r => { const n = N(r.trackName || r.name || ''); r.hit = artistHit(r, C); return (n === T ? 4 : C.includes(' ' + n + ' ') ? 2.5 : 0) + (r.hit ? 3 : 0) + (r.syncedLyrics ? 1.2 : 0) + (r.hasWordSync ? .4 : 0) + (dur && r.duration ? len(Math.abs(r.duration - dur)) : 0); };
+  return list.map(r => [sc(r), r]).sort((a, b) => b[0] - a[0]).filter(x => x[0] > 2.4).map(x => x[1]);
+}
+const mmss = d => { d = Math.round(d); return Math.floor(d / 60) + ':' + String(d % 60).padStart(2, '0'); };
+const vidLen = () => { try { return ytReady && curVid === song()?.vid ? YTp.getDuration() || 0 : 0; } catch { return 0; } };
+// Once YouTube reports the video's length, make sure the lyrics are from the right recording.
+const checking = new Set();
+async function fitLyrics() {
+  const s = song(), dur = vidLen(); if (V.v !== 'song' || !s || !s.vt || !dur || s.vlen === dur || checking.has(s.id) || cap || tapping || editing) return;
+  if (s.by || !s.lid) { s.vlen = dur; saveSong(s); return; }
+  checking.add(s.id);
+  try {
+    const L = await findLyrics(s.vt, s.ch, dur), b = L[0], cur = L.find(r => r.id === s.lid); if (!DB.songs[s.id] || s.by) return;
+    s.vlen = dur; if (cur) { s.ldur = cur.duration || 0; s.lart = cur.artistName; s.hit = cur.hit; }
+    if (b && b.id !== s.lid) {
+      if (!s.det.length && !s.hand) { const name = s.title; useLyrics(s, b); s.hit = b.hit; if (song() === s && !cap) { drawSong(true); toast(`Switched to the ${mmss(b.duration)} version of the lyrics to match your video.`); } }
+      else s.better = Math.abs((s.ldur || 0) - dur) - Math.abs(b.duration - dur) > 5;
+    }
+    saveSong(s); if (song() === s && !cap && !tapping && !editing && $('#sheet').hidden) drawSong(true);
+  } catch { } finally { checking.delete(s.id); }
+}
+setInterval(fitLyrics, 700);
+// Say so when the match is doubtful, instead of showing the wrong words quietly.
+function doubt(s) {
+  if (s.by || !s.lid || !s.vlen || s.hand) return '';
+  const d = Math.abs((s.ldur || 0) - s.vlen), off = s.ldur && d > 15;
+  const why = s.hit === false ? `They are from ${s.lart || s.artist}, who is not named in your video.` : s.better ? 'Another version fits this video better.' : off ? `They are from a ${mmss(s.ldur)} recording and your video is ${mmss(s.vlen)}, so the order and timing may differ.` : '';
+  return why && `<div class="call"><b>Check these lyrics</b><p>${esc(why)}</p><div class="row"><button class="fill" data-a="lyrics">See other versions</button><button class="soft" data-a="lyok">These are right</button></div></div>`;
 }
 function addSheet() {
   sheet('Add a song', `<label for="url">YouTube link</label><input type="url" id="url" inputmode="url" autocomplete="off" placeholder="https://youtu.be/…"><p id="st">In the YouTube app, tap Share, then Copy link.</p><div class="row"><button class="fill" id="ok">Add song</button><button class="soft" id="pt">Paste a chart instead</button></div>`, b => {
@@ -165,28 +196,29 @@ function addSheet() {
       ok.disabled = true; st.textContent = 'Reading the video title…';
       let title = '', ch = ''; try { const o = await get('https://noembed.com/embed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + vid)); title = o.title || ''; ch = o.author_name || ''; } catch { }
       const g = splitTitle(title), s = { id: uid(), vid, vt: title, ch, title: g.title || 'Untitled song', artist: g.names[0] || ch, key: '', shift: 0, lyr: [], det: [], off: 0, chart: [], at: Date.now() };
-      if (title) { st.textContent = 'Looking for lyrics…'; try { const r = await findLyrics(title, ch, 0); if (r[0]) useLyrics(s, r[0]); } catch { toast('Could not reach the lyrics library. You can search again from the song.'); } }
+      if (title) { st.textContent = 'Looking for lyrics…'; try { const r = await findLyrics(title, ch, 0); if (r[0]) { useLyrics(s, r[0]); s.hit = r[0].hit; } } catch { toast('Could not reach the lyrics library. You can search again from the song.'); } }
       DB.songs[s.id] = s; saveSong(s); shut(); go({ v: 'song', id: s.id });
     };
     ok.onclick = run; u.onkeydown = e => { if (e.key === 'Enter') run(); };
     b.querySelector('#pt').onclick = () => { const s = { id: uid(), vid: vidOf(u.value) || '', title: '', artist: '', key: '', shift: 0, lyr: [], det: [], off: 0, chart: [], at: Date.now() }; shut(); textSheet(s, true); };
   });
 }
-function useLyrics(s, r) { if (s.moved) { s.det = []; s.moved = false; } s.lyr = Music.timed(r); s.lid = r.id; s.ldur = r.duration || 0; s.title = r.trackName || r.name || s.title; s.artist = r.artistName || s.artist; s.off = 0; rebuild(s); }
+function useLyrics(s, r) { if (s.moved) { s.det = []; s.moved = false; } s.lyr = Music.timed(r); s.lid = r.id; s.ldur = r.duration || 0; s.lart = r.artistName; s.better = false; s.title = r.trackName || r.name || s.title; s.artist = r.artistName || s.artist; s.off = 0; rebuild(s); }
 function rebuild(s) { s.chart = Music.build(s.lyr, s.det, s.off); s.hand = false; if (s.det.length) { s.key = Music.guessKey(s.det.map((d, i) => [d.n, (s.det[i + 1]?.t ?? d.t + 3) - d.t])); } saveSong(s); }
 const okRebuild = (s, f) => { if (!s.hand) return f(); sheet('Replace your edits?', `<p>You changed this chart by hand. Continuing rebuilds it and those edits are lost.</p><div class="row"><button class="fill" id="y">Rebuild chart</button><button class="soft" id="n">Keep my edits</button></div>`, b => { b.querySelector('#y').onclick = () => { shut(); f(); }; b.querySelector('#n').onclick = shut; }); };
 
 function lyricsSheet(s) {
-  sheet('Find lyrics', `<label for="lq">Song title and artist</label><input type="text" id="lq" value="${esc(s.title + ' ' + (s.artist || ''))}"><p id="ls"></p><button class="fill" id="lg">Search</button><div class="menu" id="lr"></div>`, b => {
-    const run = async () => {
-      const st = b.querySelector('#ls'), q = b.querySelector('#lq').value.trim(); if (!q) return; st.textContent = 'Searching…'; const dur = YTp?.getDuration?.() || 0;
-      try {
-        const r = (await get(API + new URLSearchParams({ q }))).filter(x => !x.instrumental && (x.plainLyrics || x.syncedLyrics)); st.textContent = r.length ? 'Pick the version closest to your video. Timed versions let Selah place chords over the words.' : 'No lyrics found. Try only the title, or paste them with Edit as text.';
-        b.querySelector('#lr').innerHTML = r.map((x, i) => `<button data-i="${i}">${esc(x.trackName || x.name)}<small>${esc(x.artistName)}, ${Math.floor(x.duration / 60)}:${String(Math.round(x.duration % 60)).padStart(2, '0')}${x.syncedLyrics ? ', timed' : ', not timed'}${dur ? `, video is ${Math.floor(dur / 60)}:${String(Math.round(dur % 60)).padStart(2, '0')}` : ''}</small></button>`).join('');
-        b.querySelectorAll('[data-i]').forEach(e => e.onclick = () => okRebuild(s, () => { useLyrics(s, r[+e.dataset.i]); shut(); draw(); }));
-      } catch { st.textContent = 'Could not reach the lyrics library. Check your connection and search again.'; }
+  sheet('Choose the lyrics', `<p id="ls">Searching…</p><div class="menu" id="lr"></div><label for="lq">Search for something else</label><div class="row" style="flex-wrap:nowrap"><input type="text" id="lq" value="${esc(s.title + ' ' + (s.artist || ''))}"><button class="fill" id="lg">Search</button></div><p></p><button class="soft" id="lt">Type or paste the lyrics</button>`, b => {
+    const st = b.querySelector('#ls'), dur = vidLen() || s.vlen || 0;
+    const show = r => {
+      st.textContent = r.length ? (dur ? `Your video is ${mmss(dur)}. A version of the same length usually has the same words, order and timing.` : 'Pick the version closest to your video.') : 'No lyrics found. Search for just the title, or paste them.';
+      b.querySelector('#lr').innerHTML = r.slice(0, 20).map((x, i) => { const near = dur && Math.abs(x.duration - dur) <= 6, first = (x.plainLyrics || x.syncedLyrics || '').replace(/^\[[\d:.]+\]\s*/gm, '').split('\n').filter(Boolean).slice(0, 2).join(' / '); return `<button data-i="${i}">${esc(x.artistName)}, ${mmss(x.duration || 0)}${near ? ' <span class="k" style="padding:0">same length</span>' : ''}${x.id === s.lid ? ' <span class="dim">in use</span>' : ''}<small>${esc(x.trackName || x.name)}${x.syncedLyrics ? '' : ', words only, no timing'}<br>${esc(first)}</small></button>`; }).join('');
+      b.querySelectorAll('[data-i]').forEach(e => e.onclick = () => { const x = r[+e.dataset.i]; okRebuild(s, () => { useLyrics(s, x); s.by = true; saveSong(s); shut(); draw(); toast(s.chart.length ? 'Lyrics changed.' : 'That version had no words.'); }); });
     };
-    b.querySelector('#lg').onclick = run; b.querySelector('#lq').onkeydown = e => { if (e.key === 'Enter') run(); };
+    const run = async f => { st.textContent = 'Searching…'; try { show(await f()); } catch { st.textContent = 'Could not reach the lyrics library. Check your connection and search again.'; } };
+    const typed = () => { const q = b.querySelector('#lq').value.trim(); if (q) run(async () => { const L = (await get(API + new URLSearchParams({ q }))).filter(x => !x.instrumental && (x.plainLyrics || x.syncedLyrics)); return dur ? L.sort((x, y) => Math.abs(x.duration - dur) - Math.abs(y.duration - dur)) : L; }); };
+    run(async () => { const L = await findLyrics(s.vt || s.title + ' - ' + (s.artist || ''), s.ch || '', dur); if (!L.length) throw 0; return L; }).then(() => { if (!b.querySelector('#lr').innerHTML && b.isConnected) typed(); });
+    b.querySelector('#lg').onclick = typed; b.querySelector('#lq').onkeydown = e => { if (e.key === 'Enter') typed(); }; b.querySelector('#lt').onclick = () => textSheet(s);
   });
 }
 // move every saved time (words, chords, chart) by the same rule
@@ -207,9 +239,9 @@ function videoSheet() {
       try { const o = await get('https://noembed.com/embed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + vid)); title = o.title || ''; ch = o.author_name || ''; } catch { }
       if (fresh) { if (b.isConnected) st.textContent = 'Looking for lyrics…'; try { rec = title ? (await findLyrics(title, ch, 0))[0] : null; } catch { } }
       if (!b.isConnected || song() !== s) return; // closed while loading: change nothing
-      s.vid = vid; s.vt = title; s.ch = ch;
+      s.vlen = 0; s.vid = vid; s.vt = title; s.ch = ch;
       if (rec) {
-        s.det = []; s.key = ''; s.shift = 0; s.moved = false; useLyrics(s, rec);
+        s.det = []; s.key = ''; s.shift = 0; s.moved = false; s.by = false; useLyrics(s, rec); s.hit = rec.hit;
         sets.forEach(([t]) => { let hit = 0; t.items.forEach(i => { if (i.id === s.id) { i.shift = 0; hit = 1; } }); if (hit) saveSet(t); }); msg = 'New video and lyrics loaded.';
       } else { if (s.chart.some(l => l.t != null)) s.moved = true; msg = fresh ? (s.chart.length ? 'Video changed. No lyrics found for it, so your chart was kept.' : 'Video changed. No lyrics found for it.') : 'Video changed. If lines light up early or late, use “Tap in the timing”.'; }
       P.video = true; savePrefs(); saveSong(s); editing = false; shut(); draw();
@@ -259,15 +291,16 @@ function drawSong(keep) {
   <main>${editing ? `<div class="call"><b>Tap a word to change its chord</b><p>You are editing in ${esc(keyNow())}. Changes save as you go.</p><div class="row"><button class="fill" data-a="done">Done</button><button class="soft" data-a="text">Edit as text</button></div></div>` : `
   ${s.chart.length ? `<div class="opts"><div class="seg"><button data-m="chords" aria-pressed="${P.mode !== 'lyrics'}">Chords</button><button data-m="lyrics" aria-pressed="${P.mode === 'lyrics'}">Lyrics</button></div>${P.mode !== 'lyrics' && chords ? `<div class="seg"><button data-s="1" aria-pressed="${P.simple}">Simple</button><button data-s="" aria-pressed="${!P.simple}">Full</button></div>` : ''}${s.vid && !P.video && !cap ? `<button class="rnd" data-a="video" aria-label="Show video">${ic('film')}</button>` : ''}</div>` : ''}
   ${!s.chart.length ? `<div class="call"><b>No lyrics found for this video</b><p>Search by title and artist, or paste a chart.</p><div class="row"><button class="fill" data-a="lyrics">Search lyrics</button><button class="soft" data-a="text">Paste a chart</button></div></div>` : ''}
+  ${doubt(s)}
   ${!chords && s.vid && P.mode !== 'lyrics' && !cap ? `<div class="call"><b>Chords not detected yet</b><p>Selah listens to the video at double speed to work out the chords.</p><button class="fill" data-a="detect">Detect chords</button></div>` : ''}`}
   <div id="chart" class="${P.cols === 2 ? 'c2' : ''} ${P.mode === 'lyrics' && !editing ? 'nochord' : ''} ${editing ? 'editing' : ''}">${chartHtml(s)}</div>
-  ${s.artist ? `<p class="dim">${esc(s.artist)}</p>` : ''}${t && !editing ? `<div class="turn">${V.i > 0 ? `<button class="soft" data-j="-1">${ic('back')}<span>${esc(DB.songs[t.items[V.i - 1].id]?.title)}</span></button>` : '<i></i>'}${t.items[V.i + 1] ? `<button class="soft" data-j="1"><span>${esc(DB.songs[t.items[V.i + 1].id]?.title)}</span>${ic('next')}</button>` : ''}</div>` : ''}</main>`; under();
+  ${s.artist ? `<p class="dim">${esc(s.artist)}</p>` : ''}${s.lid && !editing ? `<p class="dim">Lyrics: ${esc(s.lart || s.artist)}${s.ldur ? ', ' + mmss(s.ldur) + ' recording' : ''}</p><button class="soft" data-a="lyrics">Wrong lyrics?</button>` : ''}${t && !editing ? `<div class="turn">${V.i > 0 ? `<button class="soft" data-j="-1">${ic('back')}<span>${esc(DB.songs[t.items[V.i - 1].id]?.title)}</span></button>` : '<i></i>'}${t.items[V.i + 1] ? `<button class="soft" data-j="1"><span>${esc(DB.songs[t.items[V.i + 1].id]?.title)}</span>${ic('next')}</button>` : ''}</div>` : ''}</main>`; under();
   document.documentElement.style.setProperty('--fs', P.fs + 'px');
   const m = app.querySelector('main'); if (keep) m.scrollTop = top;
   const on = (q, f) => app.querySelectorAll(q).forEach(b => b.onclick = () => f(b));
   const size = d => { P.fs = Math.min(72, Math.max(12, P.fs + d)); savePrefs(); document.documentElement.style.setProperty('--fs', P.fs + 'px'); toast('Text size ' + P.fs); };
   on('[data-a=back]', back); on('[data-a=sm]', () => size(-2)); on('[data-a=lg]', () => size(2)); on('[data-a=key]', keySheet); on('[data-a=more]', songMenu);
-  on('[data-a=lyrics]', () => lyricsSheet(s)); on('[data-a=text]', () => textSheet(s)); on('[data-a=detect]', detectSheet); on('[data-a=done]', () => { editing = false; drawSong(true); });
+  on('[data-a=lyrics]', () => lyricsSheet(s)); on('[data-a=lyok]', () => { s.by = true; saveSong(s); drawSong(true); }); on('[data-a=text]', () => textSheet(s)); on('[data-a=detect]', detectSheet); on('[data-a=done]', () => { editing = false; drawSong(true); });
   on('[data-j]', b => jump(+b.dataset.j)); on('[data-a=video]', () => { P.video = true; savePrefs(); drawSong(true); }); on('[data-m]', b => { P.mode = b.dataset.m; savePrefs(); drawSong(true); }); on('[data-s]', b => { P.simple = !!b.dataset.s; savePrefs(); drawSong(true); });
   m.querySelector('#chart').onclick = e => { const ln = e.target.closest('.ln'); if (!ln) return; const l = s.chart[+ln.dataset.i]; if (editing) { const w = e.target.closest('[data-p]'); if (w) chordSheet(l, +w.dataset.p); } else if (l.t != null && YTp && ytReady && P.video && !cap && !tapping) { YTp.seekTo(l.t, true); YTp.playVideo(); } };
   m.onwheel = m.ontouchmove = () => { userScroll = Date.now(); };

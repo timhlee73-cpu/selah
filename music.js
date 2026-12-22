@@ -147,11 +147,20 @@ const Music = (() => {
     const plain = (rec.plainLyrics || '').split('\n').map(s => s.trim());
     if (!lines.some(l => l.x)) return plain.map(x => ({ x }));
     lines = lines.filter(l => l.x);
-    // stanza breaks come from the plain text
-    const st = plain.map((x, i) => x && (!i || !plain[i - 1]) ? 1 : 0); let j = 0;
-    lines.forEach(l => { for (let k = j; k < Math.min(plain.length, j + 8); k++) if (plain[k] && norm(plain[k]) === norm(l.x)) { if (st[k]) l.b = 1; j = k + 1; break; } });
+    // stanza breaks: the plain text says which lines open a stanza; timing fills in the rest
+    const core = x => norm(x).replace(/^(oh|ooh|yes|yeah|lord|and|mm|hey) /, ''), st = plain.map((x, i) => x && (!i || !plain[i - 1]) ? 1 : 0), two = i => core(plain[i]) + '|' + core(plain[i + 1] || '');
+    const opens = new Set(); st.forEach((v, i) => v && opens.add(two(i))); const hasBreaks = opens.size > 1; let j = 0;
+    lines.forEach((l, i) => {
+      let hit = 0; for (let k = j; k < Math.min(plain.length, j + 8); k++) if (plain[k] && core(plain[k]) === core(l.x)) { hit = 1; if (st[k]) l.b = 1; j = k + 1; break; }
+      if (!hit && hasBreaks) { const n = lines[i + 1], key = core(l.x) + '|' + (n ? core(n.x) : ''); if (opens.has(key)) l.b = 1; }
+      const p = lines[i - 1]; if (p && l.t - (p.e || p.t + 4) > 5) l.b = 1;
+    });
     if (lines.filter(l => l.b).length < 2) lines.forEach((l, i) => { if (!i || l.t - lines[i - 1].t > 9) l.b = 1; });
     lines[0].b = 1;
+    // a repeat that runs on past where the same stanza ends elsewhere holds two stanzas
+    const G = []; lines.forEach((l, i) => { if (l.b) G.push([i, 0]); G[G.length - 1][1]++; });
+    const head = g => g[1] > 1 ? core(lines[g[0]].x) + '|' + core(lines[g[0] + 1].x) : ''; const min = {}; G.forEach(g => { const h = head(g); if (h) min[h] = Math.min(min[h] || 99, g[1]); });
+    G.forEach(g => { const m = min[head(g)]; if (m >= 3 && g[1] - m >= 3) lines[g[0] + m].b = 1; });
     const out = []; lines.forEach(l => { if (l.b && out.length) out.push({ x: '' }); const { b, ...r } = l; out.push(r); });
     return out;
   }
@@ -159,11 +168,14 @@ const Music = (() => {
   function build(lyr, det, off = 0) {
     const st = []; let cur = null;
     lyr.forEach(l => { if (!l.x) { cur = null; return; } if (!cur) st.push(cur = []); cur.push({ ...l, t: l.t == null ? undefined : l.t + off, e: l.e == null ? undefined : l.e + off, w: l.w && l.w.map(w => [w[0], w[1] + off]), c: [] }); });
-    const id = s => s.slice(0, 4).map(l => norm(l.x)).join('|'), n = {}; st.forEach(s => n[id(s)] = (n[id(s)] || 0) + 1);
-    const seen = []; let v = 0;
-    // sung most often = chorus; other repeats keep the name they had
-    const top = Math.max(0, ...Object.values(n)), chor = top > 1 ? id(st.find(s => n[id(s)] === top)) : null, names = {};
-    const secs = st.map(s => { const k = id(s); if (k === chor) return 'Chorus'; if (!names[k]) names[k] = seen.length && v >= 2 && seen.filter(x => x === 'Chorus').length >= 2 ? 'Bridge' : 'Verse ' + ++v; seen.push(names[k]); return names[k]; }).map((s, i, a) => { if (s === 'Chorus') return s; const before = a.slice(0, i).filter(x => x === 'Chorus').length; return before >= 2 ? 'Bridge' : s; });
+    const id = s => s.slice(0, 2).map(l => norm(l.x)).join('|'), n = {}; st.forEach(s => n[id(s)] = (n[id(s)] || 0) + 1);
+    // sung most often = chorus. A stanza sharing a line with a verse is a verse; new material after two choruses is a bridge.
+    const top = Math.max(0, ...Object.values(n)), chor = top > 1 ? id(st.find(s => n[id(s)] === top)) : null, names = {}, vl = new Set(); let v = 0, c = 0;
+    const secs = st.map(s => {
+      const k = id(s); if (k === chor) { c++; return 'Chorus'; } if (names[k]) return names[k];
+      const refrain = s.some(l => vl.has(norm(l.x))), bridge = c >= 2 && !refrain; if (!bridge) s.forEach(l => norm(l.x) && vl.add(norm(l.x)));
+      return names[k] = bridge ? 'Bridge' : 'Verse ' + ++v;
+    });
     const flat = st.flat(), hasT = flat.length && flat.every(l => l.t != null);
     const out = [];
     const extra = {}; // chords with no words, keyed by index of the line they come before
