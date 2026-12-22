@@ -124,11 +124,44 @@ const Music = (() => {
   // ---- lyrics records -> timed lines
   const norm = s => s.toLowerCase().replace(/\([^)]*\)/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const core = x => norm(x.replace(/\bwanna\b/gi, 'want to').replace(/\bgonna\b/gi, 'going to').replace(/['’]?\bcause\b/gi, 'because').replace(/['’]til\b/gi, 'until')).replace(/^((oh|ooh|yes|yeah|lord|and|mm|hey|because|so|but) )+(?=.)/, '');
+  const bag = x => core(x) || norm(x.replace(/[()]/g, ' '));
+  const like = (a, b) => { if (!a || !b) return 0; if (a === b) return 1; const p = a.split(' '), q = b.split(' '), m = q.slice(); let n = 0; p.forEach(w => { const i = m.indexOf(w); if (i >= 0) { n++; m.splice(i, 1); } }); return 2 * n / (p.length + q.length); };
+  // ---- words that come from the video itself
+  const noise = x => x.replace(/[♪♫🎵🎶]/gu, '').replace(/\[(music|applause|음악|박수)[^\]]*\]/gi, '').replace(/^>>\s*/, '').trim();
+  // A copied transcript or caption file: times plus words. Returns null if there are no times.
+  function transcript(text) {
+    const out = []; let t = null, n = 0;
+    for (const raw of text.replace(/\r/g, '').split('\n')) {
+      let l = raw.trim(); if (!l || /^WEBVTT|^\d+$/.test(l)) continue;
+      const m = /^[\[(]?(?:(\d{1,2}):)?(\d{1,3}):(\d{2})(?:[.,](\d{1,3}))?[\])]?(?:\s*-->.*$)?\s*/.exec(l);
+      if (m) { t = (+m[1] || 0) * 3600 + +m[2] * 60 + +m[3] + (m[4] ? +('0.' + m[4]) : 0); n++; l = l.slice(m[0].length).replace(/^(\d+ (hours?|minutes?|seconds?)(, )?)+/i, ''); }
+      l = noise(l.replace(/<[^>]+>/g, '')); if (!l || t == null) continue;
+      const p = out[out.length - 1]; if (p && p.t === t) p.x += ' ' + l; else out.push({ t, x: l });
+    }
+    return n >= 4 && out.length >= 4 ? out : null;
+  }
+  const LABEL = /^[\[(*]*\s*(verse|v|chorus|pre[- ]?chorus|post[- ]?chorus|bridge|intro|outro|ending|interlude|instrumental|tag|refrain|vamp|turnaround|후렴|브릿지|간주|[1-9]절)\s*\d*\s*(\(?x?\d+x?\)?)?\s*[\])*]*\s*:?$/i;
+  const CREDIT = /https?:|www\.|\.com\b|^\s*#\w|@\w|©|℗|copyright|\bCCLI\b|all rights|(written|composed|produced|directed|mixed|recorded|filmed) by|words (and|&) music|^(follow|subscribe|connect|listen|stream|download|get|buy|watch|shop|pre-?save)\b.*(\bus\b|:|here|\bon\b|\bour\b|now)|^(songwriters?|producers?|publish\w*|label|vocals?|guitars?|drums|bass|keys|artist|album)\s*:/i;
+  // Find the lyrics inside a video description. '' when there are none.
+  function fromDescription(d) {
+    const L = d.replace(/\r/g, '').split('\n').map(noise), at = L.findIndex(x => /^\W*((full|official|song)\s+)?(lyrics|가사)\s*(video)?\s*[:：\-–]?/i.test(x) && x.replace(/\W/g, ' ').trim().split(/\s+/).length <= 14);
+    const take = i => { const o = []; for (; i < L.length; i++) { if (CREDIT.test(L[i])) break; o.push(LABEL.test(L[i]) ? '' : L[i]); } return o; };
+    let o = [];
+    if (at >= 0) { o = take(at + 1); const rest = L[at].replace(/^\W*((full|official|song)\s+)?(lyrics|가사)\s*(video)?\s*[:：\-–]?\s*/i, ''); if (rest && !CREDIT.test(rest) && rest.length > 3) o.unshift(rest); }
+    else for (let i = 0; i < L.length; i++) { if (i && L[i - 1] && !CREDIT.test(L[i - 1])) continue; const q = take(i), w = q.filter(Boolean); if (w.length > o.filter(Boolean).length && w.length >= 8 && w.filter(x => x.split(' ').length <= 12).length / w.length > .85) o = q; }
+    const t = o.join('\n').replace(/\n{3,}/g, '\n\n').trim(); return t.split('\n').filter(Boolean).length >= 6 ? t : '';
+  }
+  // Words from the video, with order and timing borrowed from a matching recording when there is one.
+  function withVideoWords(desc, rec, others) {
+    const D = desc.split('\n').map(x => x.trim()), plain = D.map(x => ({ x })); if (!rec) return plain;
+    const W = [...new Set(D.filter(Boolean))].map(x => [bag(x), x]), base = timed(rec, [{ plainLyrics: desc }, ...(others || [])]), sung = base.filter(l => l.x); let hit = 0;
+    const out = base.map(l => { if (!l.x) return l; const a = bag(l.x); let b = 0, w = null; W.forEach(([k, x]) => { const v = like(a, k); if (v > b) { b = v; w = x; } }); if (b < .6) return l; hit++; if (b === 1 && core(w) === norm(w)) { const e = /\([^)]*\)\s*$/.exec(l.x); w = e && !/\)\s*$/.test(w) ? w + ' ' + e[0].trim() : w; } else if (b === 1) w = l.x; const o = { ...l, x: w }; if (l.w) { const s = [...w.matchAll(/\S+/g)].map(m => m.index); if (s.length === l.w.length) o.w = l.w.map((q, i) => [s[i], q[1]]); else delete o.w; } return o; });
+    return hit / sung.length >= .5 ? out : plain;
+  }
   const blocks = txt => (txt || '').split(/\n\s*\n/).map(b => b.split('\n').map(x => x.trim()).filter(Boolean)).filter(b => b.length);
   // Line the sung lyrics up with a version whose sections are marked: every line is matched to the
   // stanza it comes from, allowing for ad-libs, echoes and small word changes.
   function sections(lines, doc) {
-    const bag = x => core(x) || norm(x.replace(/[()]/g, ' ')), like = (a, b) => { if (!a || !b) return 0; if (a === b) return 1; const p = a.split(' '), q = b.split(' '), m = q.slice(); let n = 0; p.forEach(w => { const i = m.indexOf(w); if (i >= 0) { n++; m.splice(i, 1); } }); return 2 * n / (p.length + q.length); };
     const T = []; blocks(doc).forEach(b => { const t = b.map(bag); if (!T.some(u => u.length === t.length && t.filter((x, i) => like(x, u[i]) > .75).length / t.length > .7)) T.push(t); });
     if (T.length < 2 || T.length > 14) return null;
     const S = [[-1, 0]]; T.forEach((t, k) => t.forEach((_, i) => S.push([k, i])));
@@ -243,6 +276,6 @@ const Music = (() => {
     if (!hasT && det.length) { out.push({ s: 'Detected chords' }); for (let i = 0; i < det.length; i += 4) out.push({ x: '', c: det.slice(i, i + 4).map((d, j) => [j, d.n]), t: det[i].t }); }
     return out;
   }
-  return { KEYS, MKEYS, pc, isChord, clean, show, spell, keyAt, keyPc, guessKey, parse, write, allChords, timed, build, norm };
+  return { KEYS, MKEYS, pc, isChord, clean, show, spell, keyAt, keyPc, guessKey, parse, write, allChords, timed, build, norm, transcript, fromDescription, withVideoWords };
 })();
 if (typeof module !== 'undefined') module.exports = Music;
