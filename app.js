@@ -170,10 +170,11 @@ async function fitLyrics() {
   if (s.by || !s.lid) { s.vlen = dur; saveSong(s); return; }
   checking.add(s.id);
   try {
-    const L = await findLyrics(s.vt, s.ch, dur), b = L[0], cur = L.find(r => r.id === s.lid); if (!DB.songs[s.id] || s.by) return;
+    const L = await findLyrics(s.vt, s.ch, dur), b = L[0], cur = L.find(r => r.id === s.lid); if (!DB.songs[s.id] || s.by || cap || tapping || editing || curVid !== s.vid) return;
     s.vlen = dur; if (cur) { s.ldur = cur.duration || 0; s.lart = cur.artistName; s.hit = cur.hit; }
+    if (b && b.id === s.lid && !s.hand && !s.det.length) { useLyrics(s, b, L); s.hit = b.hit; }
     if (b && b.id !== s.lid) {
-      if (!s.det.length && !s.hand) { const name = s.title; useLyrics(s, b); s.hit = b.hit; if (song() === s && !cap) { drawSong(true); toast(`Switched to the ${mmss(b.duration)} version of the lyrics to match your video.`); } }
+      if (!s.det.length && !s.hand) { const name = s.title; useLyrics(s, b, L); s.hit = b.hit; if (song() === s && !cap) { drawSong(true); toast(`Switched to the ${mmss(b.duration)} version of the lyrics to match your video.`); } }
       else s.better = Math.abs((s.ldur || 0) - dur) - Math.abs(b.duration - dur) > 5;
     }
     saveSong(s); if (song() === s && !cap && !tapping && !editing && $('#sheet').hidden) drawSong(true);
@@ -196,14 +197,14 @@ function addSheet() {
       ok.disabled = true; st.textContent = 'Reading the video title…';
       let title = '', ch = ''; try { const o = await get('https://noembed.com/embed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + vid)); title = o.title || ''; ch = o.author_name || ''; } catch { }
       const g = splitTitle(title), s = { id: uid(), vid, vt: title, ch, title: g.title || 'Untitled song', artist: g.names[0] || ch, key: '', shift: 0, lyr: [], det: [], off: 0, chart: [], at: Date.now() };
-      if (title) { st.textContent = 'Looking for lyrics…'; try { const r = await findLyrics(title, ch, 0); if (r[0]) { useLyrics(s, r[0]); s.hit = r[0].hit; } } catch { toast('Could not reach the lyrics library. You can search again from the song.'); } }
+      if (title) { st.textContent = 'Looking for lyrics…'; try { const r = await findLyrics(title, ch, 0); if (r[0]) { useLyrics(s, r[0], r); s.hit = r[0].hit; } } catch { toast('Could not reach the lyrics library. You can search again from the song.'); } }
       DB.songs[s.id] = s; saveSong(s); shut(); go({ v: 'song', id: s.id });
     };
     ok.onclick = run; u.onkeydown = e => { if (e.key === 'Enter') run(); };
     b.querySelector('#pt').onclick = () => { const s = { id: uid(), vid: vidOf(u.value) || '', title: '', artist: '', key: '', shift: 0, lyr: [], det: [], off: 0, chart: [], at: Date.now() }; shut(); textSheet(s, true); };
   });
 }
-function useLyrics(s, r) { if (s.moved) { s.det = []; s.moved = false; } s.lyr = Music.timed(r); s.lid = r.id; s.ldur = r.duration || 0; s.lart = r.artistName; s.better = false; s.title = r.trackName || r.name || s.title; s.artist = r.artistName || s.artist; s.off = 0; rebuild(s); }
+function useLyrics(s, r, others) { if (s.moved) { s.det = []; s.moved = false; } s.lyr = Music.timed(r, others); s.lid = r.id; s.ldur = r.duration || 0; s.lart = r.artistName; s.better = false; s.title = r.trackName || r.name || s.title; s.artist = r.artistName || s.artist; s.off = 0; rebuild(s); }
 function rebuild(s) { s.chart = Music.build(s.lyr, s.det, s.off); s.hand = false; if (s.det.length) { s.key = Music.guessKey(s.det.map((d, i) => [d.n, (s.det[i + 1]?.t ?? d.t + 3) - d.t])); } saveSong(s); }
 const okRebuild = (s, f) => { if (!s.hand) return f(); sheet('Replace your edits?', `<p>You changed this chart by hand. Continuing rebuilds it and those edits are lost.</p><div class="row"><button class="fill" id="y">Rebuild chart</button><button class="soft" id="n">Keep my edits</button></div>`, b => { b.querySelector('#y').onclick = () => { shut(); f(); }; b.querySelector('#n').onclick = shut; }); };
 
@@ -213,7 +214,7 @@ function lyricsSheet(s) {
     const show = r => {
       st.textContent = r.length ? (dur ? `Your video is ${mmss(dur)}. A version of the same length usually has the same words, order and timing.` : 'Pick the version closest to your video.') : 'No lyrics found. Search for just the title, or paste them.';
       b.querySelector('#lr').innerHTML = r.slice(0, 20).map((x, i) => { const near = dur && Math.abs(x.duration - dur) <= 6, first = (x.plainLyrics || x.syncedLyrics || '').replace(/^\[[\d:.]+\]\s*/gm, '').split('\n').filter(Boolean).slice(0, 2).join(' / '); return `<button data-i="${i}">${esc(x.artistName)}, ${mmss(x.duration || 0)}${near ? ' <span class="k" style="padding:0">same length</span>' : ''}${x.id === s.lid ? ' <span class="dim">in use</span>' : ''}<small>${esc(x.trackName || x.name)}${x.syncedLyrics ? '' : ', words only, no timing'}<br>${esc(first)}</small></button>`; }).join('');
-      b.querySelectorAll('[data-i]').forEach(e => e.onclick = () => { const x = r[+e.dataset.i]; okRebuild(s, () => { useLyrics(s, x); s.by = true; saveSong(s); shut(); draw(); toast(s.chart.length ? 'Lyrics changed.' : 'That version had no words.'); }); });
+      b.querySelectorAll('[data-i]').forEach(e => e.onclick = () => { const x = r[+e.dataset.i]; okRebuild(s, () => { useLyrics(s, x, r); s.by = true; saveSong(s); shut(); draw(); toast(s.chart.length ? 'Lyrics changed.' : 'That version had no words.'); }); });
     };
     const run = async f => { st.textContent = 'Searching…'; try { show(await f()); } catch { st.textContent = 'Could not reach the lyrics library. Check your connection and search again.'; } };
     const typed = () => { const q = b.querySelector('#lq').value.trim(); if (q) run(async () => { const L = (await get(API + new URLSearchParams({ q }))).filter(x => !x.instrumental && (x.plainLyrics || x.syncedLyrics)); return dur ? L.sort((x, y) => Math.abs(x.duration - dur) - Math.abs(y.duration - dur)) : L; }); };
@@ -235,13 +236,13 @@ function videoSheet() {
       const vid = vidOf(u.value); if (!vid) { st.textContent = 'That does not look like a YouTube video link. Copy it from the Share button and try again.'; return; }
       if (vid === s.vid) { st.textContent = 'That is the video this song already uses.'; return; }
       const fresh = x.dataset.w === 'new', was = structuredClone(s), sets = Object.values(DB.sets).map(t => [t, structuredClone(t.items)]); btn.forEach(y => y.disabled = true); st.textContent = 'Reading the video title…';
-      let title = '', ch = '', rec = null, msg = '';
+      let title = '', ch = '', rec = null, all = [], msg = '';
       try { const o = await get('https://noembed.com/embed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + vid)); title = o.title || ''; ch = o.author_name || ''; } catch { }
-      if (fresh) { if (b.isConnected) st.textContent = 'Looking for lyrics…'; try { rec = title ? (await findLyrics(title, ch, 0))[0] : null; } catch { } }
+      if (fresh) { if (b.isConnected) st.textContent = 'Looking for lyrics…'; try { all = title ? await findLyrics(title, ch, 0) : []; rec = all[0]; } catch { } }
       if (!b.isConnected || song() !== s) return; // closed while loading: change nothing
       s.vlen = 0; s.vid = vid; s.vt = title; s.ch = ch;
       if (rec) {
-        s.det = []; s.key = ''; s.shift = 0; s.moved = false; s.by = false; useLyrics(s, rec); s.hit = rec.hit;
+        s.det = []; s.key = ''; s.shift = 0; s.moved = false; s.by = false; useLyrics(s, rec, all); s.hit = rec.hit;
         sets.forEach(([t]) => { let hit = 0; t.items.forEach(i => { if (i.id === s.id) { i.shift = 0; hit = 1; } }); if (hit) saveSet(t); }); msg = 'New video and lyrics loaded.';
       } else { if (s.chart.some(l => l.t != null)) s.moved = true; msg = fresh ? (s.chart.length ? 'Video changed. No lyrics found for it, so your chart was kept.' : 'Video changed. No lyrics found for it.') : 'Video changed. If lines light up early or late, use “Tap in the timing”.'; }
       P.video = true; savePrefs(); saveSong(s); editing = false; shut(); draw();

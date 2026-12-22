@@ -124,7 +124,7 @@ const Music = (() => {
   // ---- lyrics records -> timed lines
   const norm = s => s.toLowerCase().replace(/\([^)]*\)/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   function yamlStr(s) { s = s.trim(); if (s[0] === "'") return s.slice(1, -1).replace(/''/g, "'"); if (s[0] === '"') { try { return JSON.parse(s); } catch { return s.slice(1, -1); } } return s; }
-  function timed(rec) {
+  function timed(rec, others = []) {
     let lines = [];
     const f = rec.lyricsfile || '';
     if (/\n\s*words:/.test(f)) {
@@ -145,17 +145,25 @@ const Music = (() => {
       lines.forEach((l, i) => { if (!l.x && i) lines[i - 1].e = l.t; });
     }
     const plain = (rec.plainLyrics || '').split('\n').map(s => s.trim());
-    if (!lines.some(l => l.x)) return plain.map(x => ({ x }));
-    lines = lines.filter(l => l.x);
+    const words = !lines.some(l => l.x); lines = words ? plain.filter(Boolean).map(x => ({ x })) : lines.filter(l => l.x); if (!lines.length) return [];
     // stanza breaks: the plain text says which lines open a stanza; timing fills in the rest
-    const core = x => norm(x).replace(/^(oh|ooh|yes|yeah|lord|and|mm|hey) /, ''), st = plain.map((x, i) => x && (!i || !plain[i - 1]) ? 1 : 0), two = i => core(plain[i]) + '|' + core(plain[i + 1] || '');
-    const opens = new Set(); st.forEach((v, i) => v && opens.add(two(i))); const hasBreaks = opens.size > 1; let j = 0;
+    const core = x => norm(x.replace(/\bwanna\b/gi, 'want to').replace(/\bgonna\b/gi, 'going to').replace(/['’]?\bcause\b/gi, 'because').replace(/['’]til\b/gi, 'until')).replace(/^(oh|ooh|yes|yeah|lord|and|mm|hey) /, ''), st = plain.map((x, i) => x && (!i || !plain[i - 1]) ? 1 : 0), two = i => core(plain[i]) + '|' + core(plain[i + 1] || '');
+    const opens = new Set(); st.forEach((v, i) => v && opens.add(two(i))); let j = 0;
+    // this record may have no breaks at all: let the other versions of the song vote
+    if (st.filter(Boolean).length < lines.length / 9) {
+      const vote = {}; others.forEach(o => { const q = (o.plainLyrics || '').split('\n').map(x => x.trim()); if (q.filter((x, i) => x && (!i || !q[i - 1])).length < 3) return; const f = q.filter(Boolean); let n = 0; q.forEach((x, i) => { if (!x) return; const k = core(x) + '|' + core(f[n + 1] || ''); n++; const v = vote[k] = vote[k] || [0, 0]; v[1]++; if (!i || !q[i - 1]) v[0]++; }); });
+      for (const k in vote) if (vote[k][0] >= vote[k][1] * .5) opens.add(k);
+    }
+    const hasBreaks = opens.size > 1;
     lines.forEach((l, i) => {
       let hit = 0; for (let k = j; k < Math.min(plain.length, j + 8); k++) if (plain[k] && core(plain[k]) === core(l.x)) { hit = 1; if (st[k]) l.b = 1; j = k + 1; break; }
       if (!hit && hasBreaks) { const n = lines[i + 1], key = core(l.x) + '|' + (n ? core(n.x) : ''); if (opens.has(key)) l.b = 1; }
       const p = lines[i - 1]; if (p && l.t - (p.e || p.t + 4) > 5) l.b = 1;
     });
-    if (lines.filter(l => l.b).length < 2) lines.forEach((l, i) => { if (!i || l.t - lines[i - 1].t > 9) l.b = 1; });
+    // still one long run: a pair of lines that comes back later opens a section
+    const pair = i => lines[i + 1] ? core(lines[i].x) + '|' + core(lines[i + 1].x) : '', cnt = {}; lines.forEach((l, i) => { const k = pair(i); if (k) cnt[k] = (cnt[k] || 0) + 1; });
+    let since = 0; lines.forEach((l, i) => { if (l.b) since = i; let end = i; while (end < lines.length && (end === since || !lines[end].b)) end++; if (end - since > 10 && i - since >= 3 && cnt[pair(i)] > 1 && (cnt[pair(i - 1)] || 0) < cnt[pair(i)]) { l.b = 1; since = i; } });
+    if (!words && lines.filter(l => l.b).length < 2) lines.forEach((l, i) => { if (!i || l.t - lines[i - 1].t > 9) l.b = 1; });
     lines[0].b = 1;
     // a repeat that runs on past where the same stanza ends elsewhere holds two stanzas
     const G = []; lines.forEach((l, i) => { if (l.b) G.push([i, 0]); G[G.length - 1][1]++; });
