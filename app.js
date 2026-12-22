@@ -166,12 +166,12 @@ const vidLen = () => { try { return ytReady && curVid === song()?.vid ? YTp.getD
 // Once YouTube reports the video's length, make sure the lyrics are from the right recording.
 const checking = new Set();
 async function fitLyrics() {
-  const s = song(), dur = vidLen(); if (V.v !== 'song' || !s || !s.vt || !dur || (s.vlen === dur && s.fv === 2) || checking.has(s.id) || cap || tapping || editing) return;
-  if (s.by || !s.lid) { s.vlen = dur; s.fv = 2; saveSong(s); return; }
+  const s = song(), dur = vidLen(); if (V.v !== 'song' || !s || !s.vt || !dur || (s.vlen === dur && s.fv === 3) || checking.has(s.id) || cap || tapping || editing) return;
+  if (s.by || !s.lid) { s.vlen = dur; s.fv = 3; saveSong(s); return; }
   checking.add(s.id);
   try {
     const L = await findLyrics(s.vt, s.ch, dur), b = L[0], cur = L.find(r => r.id === s.lid); if (!DB.songs[s.id] || s.by || cap || tapping || editing || curVid !== s.vid) return;
-    s.vlen = dur; s.fv = 2; if (cur) { s.ldur = cur.duration || 0; s.lart = cur.artistName; s.hit = cur.hit; }
+    s.vlen = dur; s.fv = 3; if (cur) { s.ldur = cur.duration || 0; s.lart = cur.artistName; s.hit = cur.hit; }
     if (b && b.id === s.lid && !s.hand && !s.det.length) { useLyrics(s, b, L); s.hit = b.hit; }
     if (b && b.id !== s.lid) {
       if (!s.det.length && !s.hand) { const name = s.title; useLyrics(s, b, L); s.hit = b.hit; if (song() === s && !cap) { drawSong(true); toast(`Switched to the ${mmss(b.duration)} version of the lyrics to match your video.`); } }
@@ -389,7 +389,7 @@ function endTap() {
     retime(s, t => { if (t <= A[0]) return Math.max(0, t + B[0] - A[0]); for (let k = 1; k < i; k++) if (t <= A[k]) return B[k - 1] + (t - A[k - 1]) / ((A[k] - A[k - 1]) || 1) * (B[k] - B[k - 1]); return t + B[i - 1] - A[i - 1]; });
     s.moved = false; saveSong(s); drawSong(true); return toast('Timing saved for the new video.');
   }
-  s.lyr = s.lyr.map(l => { if (!l.x) return l; const k = j++; if (k < i) return { x: l.x, t: lines[k].t }; return l.t != null && d != null ? { x: l.x, t: l.t + s.off + d } : { x: l.x, t: gap + (k - i + 1) * 5 }; }); s.off = 0; rebuild(s); drawSong(true); toast(s.det.length ? 'Timing saved and chords placed again.' : 'Timing saved.');
+  s.lyr = s.lyr.map(l => { if (!l.x) return l; const k = j++, z = l.k != null ? { k: l.k } : {}; if (k < i) return { x: l.x, t: lines[k].t, ...z }; return l.t != null && d != null ? { x: l.x, t: l.t + s.off + d, ...z } : { x: l.x, t: gap + (k - i + 1) * 5, ...z }; }); s.off = 0; rebuild(s); drawSong(true); toast(s.det.length ? 'Timing saved and chords placed again.' : 'Timing saved.');
 }
 
 // ---------- listening
